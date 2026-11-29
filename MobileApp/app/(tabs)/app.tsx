@@ -1,7 +1,7 @@
 import { Redirect, router, useLocalSearchParams } from "expo-router";
 import { showPracticeSkillset } from "@/constants/features";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -67,7 +67,7 @@ export default function App() {
   return <AttemptScreen />;
 }
 function AttemptScreen() {
-  const { quizId, mode } = useLocalSearchParams<{ quizId?: string; mode?: string }>();
+  const { quizId, mode, assignmentId, timed } = useLocalSearchParams<{ quizId?: string; mode?: string; assignmentId?:string; timed?:string }>();
   const routeMode = Array.isArray(mode) ? mode[0] : mode;
   const isPracticeMode = routeMode === "practice";
   const isAssignedTestMode = routeMode === "assigned-test";
@@ -79,6 +79,8 @@ function AttemptScreen() {
   const [result, setResult] = useState<QuizResult | null>(null);
   const [current, setCurrent] = useState(0);
   const [timeLeft, setTimeLeft] = useState(0);
+  const quizDeadline = useRef(0);
+  const timeoutSent = useRef(false);
   const [resolvedMode, setResolvedMode] = useState<QuizMode | null>(null);
   const [submissionFile, setSubmissionFile] = useState<any>(null);
 
@@ -197,8 +199,11 @@ function AttemptScreen() {
         return;
       }
 
+      const seconds = timed === "1" ? (await api.post(`/assessments/${isAssignedTestMode?'test':'quiz'}/${quizId}/start/`,{assignment_id:assignmentId})).data.seconds : (selectedQuiz.duration_minutes || 0) * 60;
+      quizDeadline.current = Date.now() + seconds * 1000;
+      timeoutSent.current = false;
       setQuiz(selectedQuiz);
-      setTimeLeft((selectedQuiz.duration_minutes || 0) * 60);
+      setTimeLeft(seconds);
       setCurrent(0);
       setAnswers({});
       setResult(null);
@@ -232,11 +237,14 @@ function AttemptScreen() {
     if ((quiz.duration_minutes || 0) > 0 && timeLeft <= 0) {
       // Technical tests require an uploaded answer file, so they cannot be
       // auto-submitted as an empty multiple-choice answer payload.
-      if (isTechnicalAssignedTest) return;
+      if (isAssignedTestAttempt || isTechnicalAssignedTest || timeoutSent.current) return;
+      timeoutSent.current = true;
       submitQuiz(true);
       return;
     }
-    const timer = setInterval(() => setTimeLeft((seconds) => Math.max(seconds - 1, 0)), 1000);
+    const timer = setInterval(() => setTimeLeft((seconds) => isAssignedTestAttempt || isPracticeAttempt
+      ? Math.max(seconds - 1, 0)
+      : Math.max(0, Math.ceil((quizDeadline.current - Date.now()) / 1000))), 1000);
     return () => clearInterval(timer);
   }, [quiz, result, submitting, timeLeft, questions.length, isTechnicalAssignedTest]);
 
@@ -246,6 +254,7 @@ function AttemptScreen() {
 
   const selectAnswer = (questionId: number, option: string) => {
     if (result) return;
+    if (!isAssignedTestAttempt && !isPracticeAttempt && Date.now() >= quizDeadline.current) return;
     if (answers[questionId]) return;
     setAnswers((prev) => ({ ...prev, [questionId]: option }));
   };
@@ -292,6 +301,7 @@ function AttemptScreen() {
       const practiceSubmitter = isPracticeAttempt ? await getPracticeSubmitter() : {};
       const response = await api.post(submitUrl, {
         answers: payloadAnswers,
+        assignment_id:assignmentId,
         auto_submitted: autoSubmitted,
         ...practiceSubmitter,
       });
@@ -341,6 +351,7 @@ function AttemptScreen() {
     try {
       setSubmitting(true);
       const formData = new FormData();
+      if (assignmentId) formData.append("assignment_id",assignmentId);
       formData.append("submission_file", {
         uri: submissionFile.uri,
         name: submissionFile.name || "answer-file",
