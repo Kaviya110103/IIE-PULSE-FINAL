@@ -20,6 +20,7 @@ import CustomBottomNav from "./CustomBottomNav";
 const { width } = Dimensions.get("window");
 
 type QuizItem = {
+  two_day_window?: boolean;
   id: number;
   title: string;
   description?: string;
@@ -36,6 +37,9 @@ type QuizItem = {
 };
 
 type AssignedTestItem = {
+  two_day_window?: boolean;
+  duration_minutes?: number;
+  has_submission?: boolean;
   id: number;
   test_id: number;
   test_title: string;
@@ -107,7 +111,7 @@ export default function QuizHome() {
   }, [testResults]);
 
   const availableAssignedTests = useMemo(() => {
-    return assignedTests.filter((test) => !completedTestIds.has(test.test_id));
+    return assignedTests.filter((test) => !(test.has_submission ?? completedTestIds.has(test.test_id)));
   }, [assignedTests, completedTestIds]);
 
   const availableExcelQuizzes = useMemo(() => {
@@ -130,12 +134,12 @@ export default function QuizHome() {
 
     router.push({
       pathname: "/(tabs)/app",
-      params: { quizId: String(quiz.id), mode: "excel" },
+      params: { quizId: String(quiz.id), mode: "excel", timed:quiz.two_day_window ? "1" : "0" },
     });
   };
 
   const startAssignedTest = (test: AssignedTestItem) => {
-    if (completedTestIds.has(test.test_id)) {
+    if (test.has_submission ?? completedTestIds.has(test.test_id)) {
       Alert.alert("Already completed", "You have already attended this test.");
       return;
     }
@@ -146,7 +150,7 @@ export default function QuizHome() {
 
     router.push({
       pathname: "/(tabs)/app",
-      params: { quizId: String(test.test_id), mode: "assigned-test" },
+      params: { quizId: String(test.test_id), mode: "assigned-test", assignmentId:String(test.id), timed:test.two_day_window ? "1" : "0" },
     });
   };
 
@@ -265,6 +269,7 @@ export default function QuizHome() {
                       </View>
                       <View style={styles.cardTitleCopy}>
                         <Text style={styles.cardTitle}>{test.test_title}</Text>
+                        {test.two_day_window && <Text>This test is available for two days from the assigned date. Duration: {test.duration_minutes} minutes.</Text>}
                         <Text style={[styles.statusPill, styles.statusReady]}>
                           {(test.status || "available") === "available" ? "Ready to attend" : test.status}
                         </Text>
@@ -413,6 +418,7 @@ function ExcelQuizCard({ quiz, onStart }: { quiz: QuizItem; onStart: () => void 
         </View>
         <View style={styles.cardTitleCopy}>
           <Text style={styles.cardTitle}>{quiz.title}</Text>
+          {quiz.two_day_window && <Text>This quiz is available for two days from the assigned date.</Text>}
           <Text style={[styles.statusPill, styles.statusReady]}>
             {(quiz.status || "available") === "available" ? "Available" : (quiz.status || "closed")}
           </Text>

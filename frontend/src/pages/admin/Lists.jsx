@@ -321,9 +321,9 @@ function Modal({ open, onClose, title, children, size = 'lg' }) {
 }
 
 // Page header
-function PH({ title, sub, btn }) {
+function PH({ title, sub, btn, compactActions = false }) {
   return (
-    <div className="ls-page-header">
+    <div className="ls-page-header" style={compactActions ? { justifyContent: 'flex-start', alignItems: 'center', gap: 24 } : undefined}>
       <div><h3>{title}</h3>{sub && <p>{sub}</p>}</div>
       {btn}
     </div>
@@ -758,7 +758,7 @@ export function StudentsList({ adminView = true }) {
   return (
     <div className="ls-root">
       <Styles />
-      <PH title="👨‍🎓 Students" sub="Manage enrolled students"
+      <PH title="👨‍🎓 Students" sub="Manage enrolled students" compactActions
         btn={canAdd && <button className="ls-btn ls-btn-primary" onClick={() => { setEditItem(null); setPublicUserPrefill(null); clearPublicUserIntent(); setShowForm(true) }}><i className="fas fa-user-plus" />Add Student</button>} />
 
       <div className="ls-card">

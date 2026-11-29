@@ -609,6 +609,7 @@ class Question ( models.Model ) :
 
 
 class AssignedTest ( models.Model ) :
+    duration_minutes = models.PositiveIntegerField(null=True, blank=True)
     test = models.ForeignKey ( QuizTest , on_delete = models.CASCADE )
     batch = models.ForeignKey ( Batches , on_delete = models.CASCADE )
     # Test availability is assignment-specific: the same test can run at
@@ -1066,6 +1067,15 @@ class SessionCompletion ( models.Model ) :
     
     def __str__ ( self ) :
         return f"{self.student.first_name} - {self.session.title} - {self.status}"
+
+
+class AssessmentClock(models.Model):
+    student = models.ForeignKey(Students, on_delete=models.CASCADE)
+    schedule_key = models.CharField(max_length=150)
+    deadline = models.DateTimeField()
+
+    class Meta:
+        unique_together = ('student', 'schedule_key')
 
 
 class DailyActivityChallenge(models.Model):

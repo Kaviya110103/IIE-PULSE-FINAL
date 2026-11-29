@@ -1515,6 +1515,10 @@ class ParallelCourseWorkflowTests(TransactionTestCase):
         self.assertEqual(progress.total_sessions, 1)
         self.assertEqual(progress.completed_sessions, 1)
 
+        Student_Session_Progress.objects.filter(student=self.student, session__in=[first_session, second_session]).update(
+            completed=True, completed_date=timezone.now(),
+            student_status='completed', student_confirmed_at=timezone.now(),
+        )
         response = self.client.post(f'/api/sessions/{first_session.id}/staff-unmark/')
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.data['session']['staff_completed'])
@@ -1522,9 +1526,49 @@ class ParallelCourseWorkflowTests(TransactionTestCase):
         progress.refresh_from_db()
         self.assertFalse(second_session.staff_completed)
         self.assertEqual(progress.completed_sessions, 0)
+        for lesson in [first_session, second_session]:
+            student_progress = Student_Session_Progress.objects.get(student=self.student, session=lesson)
+            self.assertFalse(student_progress.completed)
+            self.assertEqual(student_progress.student_status, 'not_started')
+            self.assertIsNone(student_progress.student_confirmed_at)
+            self.assertIsNone(student_progress.completed_date)
         self.assertEqual(self.client.post(f'/api/sessions/{first_session.id}/staff-complete/').status_code, 200)
         first_session.refresh_from_db()
         self.assertTrue(first_session.staff_completed)
+
+    def test_two_day_assessment_clocks(self):
+        from connect.models import AssessmentClock
+        yesterday = timezone.localdate() - timedelta(days=1)
+        test = QuizTest.objects.create(title='Timed test', test_type='technical', created_by=self.trainer_one)
+        quiz = Quiz.objects.create(title='Timed quiz', quiz_scope='staff_batch', created_by=self.trainer_one)
+        QuizQuestion.objects.create(quiz=quiz, question_number=1, question_text='Choose A', option_a='A', option_b='B', correct_answer='A')
+        self.client.force_authenticate(user=self.trainer_one_user)
+        payload = {'batch_ids':[self.batch_one.pk], 'batch_schedules':{str(self.batch_one.pk):{'test_date':yesterday.isoformat(),'duration_minutes':25}}}
+        self.assertEqual(self.client.post('/api/assigned-tests/', {**payload,'test':test.pk}, format='json').status_code, 200)
+        self.assertEqual(self.client.post(f'/api/quiz/{quiz.pk}/assign/', payload, format='json').status_code, 200)
+        self.client.force_authenticate(user=self.student_user)
+        for kind, item, submit in [('test', test, f'/api/tests/{test.pk}/take/'), ('quiz', quiz, f'/api/quiz/{quiz.pk}/take/')]:
+            url = f'/api/assessments/{kind}/{item.pk}/start/'
+            result = self.client.post(url)
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertLessEqual(result.data['seconds'], 25*60)
+            self.assertEqual(self.client.post(url).data['deadline'], result.data['deadline'])
+            AssessmentClock.objects.filter(student=self.student).update(deadline=timezone.now()-timedelta(seconds=1))
+            self.assertEqual(self.client.post(url).status_code, 400)
+            self.assertIn('expired', self.client.post(submit, {'answers':{}}, format='json').data['error'])
+        AssessmentClock.objects.filter(student=self.student).update(deadline=timezone.now()-timedelta(seconds=20))
+        self.assertEqual(self.client.post(f'/api/quiz/{quiz.pk}/take/', {'answers':{}, 'auto_submitted':True}, format='json').status_code, 400)
+        AssessmentClock.objects.filter(student=self.student).update(deadline=timezone.now()-timedelta(seconds=1))
+        response = self.client.post(f'/api/quiz/{quiz.pk}/take/', {'answers':{}, 'auto_submitted':True}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self.client.post(f'/api/quiz/{quiz.pk}/take/', {'answers':{}, 'auto_submitted':True}, format='json').status_code, 400)
+        prior = yesterday - timedelta(days=1)
+        AssignedTest.objects.filter(test=test).update(test_date=prior)
+        quiz.refresh_from_db()
+        quiz.batch_schedules[str(self.batch_one.pk)]['test_date'] = prior.isoformat()
+        quiz.save(update_fields=['batch_schedules'])
+        for kind,item in [('test',test),('quiz',quiz)]:
+            self.assertEqual(self.client.post(f'/api/assessments/{kind}/{item.pk}/start/').status_code, 400)
 
     def test_staff_can_sync_test_assignments_and_set_a_batch_window(self):
         test = QuizTest.objects.create(

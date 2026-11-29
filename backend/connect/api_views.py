@@ -2778,6 +2778,62 @@ def _student_current_content_batches(student):
     return _student_accessible_batches(student) if student else []
 
 
+def _two_day_window(day):
+    start = timezone.make_aware(datetime.fromisoformat(str(day)))
+    return start, start + timedelta(days=2)
+
+
+def _duration(value):
+    minutes = int(str(value))
+    if not 1 <= minutes <= 2880:
+        raise ValueError('Duration must be 1 to 2880 minutes.')
+    return minutes
+
+
+def _clock_spec(student, kind, pk, assignment_id=None, *, at=None):
+    now = at or timezone.now()
+    batches = _student_current_content_batches(student)
+    if kind == 'test':
+        assignments = AssignedTest.objects.filter(test_id=pk, batch__in=batches).order_by('-assigned_date')
+        if assignment_id:
+            assignments = assignments.filter(pk=assignment_id)
+        windows = [(a.test_date, a.duration_minutes, f't:{a.pk}:{a.assigned_date.isoformat()}') for a in assignments if a.duration_minutes]
+    else:
+        quiz = Quiz.objects.filter(pk=pk, is_published=True).first()
+        if not quiz:
+            return None
+        ids = {str(b.pk) for b in batches}
+        windows = [(s['test_date'], s['duration_minutes'], f'q:{pk}:{k}:{s["test_date"]}:{s["duration_minutes"]}') for k,s in quiz.batch_schedules.items() if k in ids and s.get('duration_minutes')]
+    for day, minutes, key in windows:
+        start, end = _two_day_window(day)
+        if start <= now < end:
+            return key, minutes, end
+    return None
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def start_assessment_clock(request, kind, pk):
+    from .models import AssessmentClock
+    student = Students.objects.filter(user=request.user).first()
+    if not student or kind not in ('test', 'quiz'):
+        return Response({'error': 'Unavailable assessment.'}, status=403)
+    spec = _clock_spec(student, kind, pk, request.data.get('assignment_id'))
+    if not spec:
+        return Response({'error': 'This assessment is not available in its two-day window.'}, status=400)
+    key, minutes, expiry = spec
+    now = timezone.now()
+    clock, _ = AssessmentClock.objects.get_or_create(student=student, schedule_key=key, defaults={'deadline': min(expiry, now + timedelta(minutes=minutes))})
+    if clock.deadline <= now:
+        return Response({'error': 'Your attempt time has expired.'}, status=400)
+    return Response({'deadline': clock.deadline, 'seconds': int((clock.deadline-now).total_seconds())})
+
+
+def _clock_valid(student, spec):
+    from .models import AssessmentClock
+    return spec and AssessmentClock.objects.filter(student=student, schedule_key=spec[0], deadline__gt=timezone.now()).exists()
+
+
 def _student_quiz_window_status(quiz, student):
     now = timezone.localtime()
     if quiz.batch_schedules:
@@ -2785,6 +2841,10 @@ def _student_quiz_window_status(quiz, student):
         windows = [value for key, value in quiz.batch_schedules.items() if key in ids]
         states = []
         for value in windows:
+            if value.get('duration_minutes'):
+                start, end = _two_day_window(value['test_date'])
+                states.append('upcoming' if now < start else 'expired' if now >= end else 'available')
+                continue
             start = timezone.make_aware(datetime.fromisoformat(f"{value['test_date']}T{value['start_time']}"))
             end = timezone.make_aware(datetime.fromisoformat(f"{value['test_date']}T{value['end_time']}"))
             states.append('upcoming' if now < start else 'expired' if now >= end else 'available')
@@ -5787,6 +5847,12 @@ class AssignedTestListView(generics.ListCreateAPIView):
         for batch in batches:
             schedule = schedules.get(str(batch.id)) or schedules.get(batch.id) or {}
             raw_date = str(schedule.get('test_date') or default_date).strip()
+            if 'duration_minutes' in schedule:
+                try:
+                    parsed_schedules[batch.id] = dict(test_date=datetime.strptime(raw_date, '%Y-%m-%d').date(), duration_minutes=_duration(schedule['duration_minutes']), start_time=None, end_time=None)
+                except (TypeError, ValueError):
+                    return Response({'error': 'Choose a date and duration of 1 to 2880 minutes for each batch.'}, status=400)
+                continue
             raw_start = str(schedule.get('start_time') or default_start).strip()
             raw_end = str(schedule.get('end_time') or default_end).strip()
             test_date = parse_date(raw_date)
@@ -6739,13 +6805,16 @@ def assign_quiz_to_batches(request, quiz_id):
         for batch_id in raw_batch_ids:
             value = schedules.get(str(batch_id), {})
             day = datetime.strptime(value['test_date'], '%Y-%m-%d').date()
+            if 'duration_minutes' in value:
+                validated_schedules[str(batch_id)] = {'test_date': day.isoformat(), 'duration_minutes': _duration(value['duration_minutes'])}
+                continue
             start = datetime.strptime(value['start_time'][:5], '%H:%M').time()
             end = datetime.strptime(value['end_time'][:5], '%H:%M').time()
             if end <= start:
                 raise ValueError('End must follow start')
             validated_schedules[str(batch_id)] = {'test_date': day.isoformat(), 'start_time': start.isoformat(), 'end_time': end.isoformat()}
     except (KeyError, TypeError, ValueError, AttributeError):
-        return Response({'error': 'Choose a date, start time and later end time for every selected batch.'}, status=400)
+        return Response({'error': 'Choose a valid date and duration for every selected batch.'}, status=400)
 
     try:
         batches = list(Batches.objects.filter(id__in=raw_batch_ids))
@@ -7990,8 +8059,15 @@ def staff_unmark_session(request, session_id):
             ids = list(targets.values_list('pk', flat=True))
             targets.update(staff_completed=False, completed_date=None, completed_by=None)
             DailySessionCompletion.objects.filter(session_id__in=ids).update(completed=False, completed_at=None)
-            StudentSessionStatus.objects.filter(session_id__in=ids).update(staff_completed=False, staff_completed_at=None)
-            Student_Session_Progress.objects.filter(session_id__in=ids).update(staff_completed=False, staff_completed_at=None)
+            StudentSessionStatus.objects.filter(session_id__in=ids).update(
+                staff_completed=False, staff_completed_at=None,
+                student_status='pending', student_confirmed_at=None,
+            )
+            Student_Session_Progress.objects.filter(session_id__in=ids).update(
+                staff_completed=False, staff_completed_at=None,
+                completed=False, completed_date=None,
+                student_status='not_started', student_confirmed_at=None,
+            )
             for progress in BatchSessionProgress.objects.filter(batch_id__in=batch_ids):
                 progress.update_progress()
             session.refresh_from_db()
@@ -13104,6 +13180,8 @@ def student_quizzes(request):
         
         data = []
         for quiz in quizzes:
+            timed_windows = [v for k,v in quiz.batch_schedules.items() if int(k) in student_batch_ids and v.get('duration_minutes')]
+            active_window = next((v for v in timed_windows if _two_day_window(v['test_date'])[0] <= timezone.now() < _two_day_window(v['test_date'])[1]), None)
             attempts = QuizAttempt.objects.filter(student=student, quiz=quiz)
             completed_attempts = attempts.filter(is_completed=True)
             best_score = attempts.filter(is_completed=True).order_by('-percentage').first()
@@ -13134,7 +13212,8 @@ def student_quizzes(request):
                 'description': quiz.description,
                 'total_questions': questions.count(),
                 'total_marks': total_marks,  # Send calculated total_marks
-                'duration_minutes': quiz.duration_minutes,
+                'two_day_window': bool(active_window or timed_windows),
+                'duration_minutes': (active_window or next(iter(timed_windows), {})).get('duration_minutes', quiz.duration_minutes),
                 'passing_marks': quiz.passing_marks,
                 'max_attempts': quiz.max_attempts,
                 'user_attempts': attempts.count(),
@@ -13163,7 +13242,18 @@ def student_take_quiz(request, quiz_id):
         student = Students.objects.get(user=request.user)
         quiz = Quiz.objects.get(id=quiz_id, is_published=True)
         now = timezone.now()
-        if _student_quiz_window_status(quiz, student) != 'available':
+        spec = _clock_spec(student, 'quiz', quiz_id)
+        timeout_delivery = False
+        if request.data.get('auto_submitted') is True:
+            from .models import AssessmentClock
+            earliest = now - timedelta(seconds=15)
+            delivery_spec = spec or _clock_spec(student, 'quiz', quiz_id, at=earliest)
+            if delivery_spec:
+                timeout_delivery = AssessmentClock.objects.filter(
+                    student=student, schedule_key=delivery_spec[0],
+                    deadline__gte=earliest, deadline__lte=now,
+                ).exists()
+        if not timeout_delivery and _student_quiz_window_status(quiz, student) != 'available':
             return Response({'error': 'This quiz is available only during its scheduled time.'}, status=400)
         
         assigned_batch_ids = [batch.id for batch in _student_current_content_batches(student)]
@@ -13177,6 +13267,8 @@ def student_take_quiz(request, quiz_id):
 
         if not assigned_to_batch and not assigned_globally:
             return Response({'error': 'This quiz is not assigned to your batch'}, status=400)
+        if spec and not timeout_delivery and not _clock_valid(student, spec):
+            return Response({'error': 'Your attempt has not started or its duration has expired.'}, status=400)
         
         # Student quizzes are one-time only in the mobile app.
         existing_attempts = QuizAttempt.objects.filter(student=student, quiz=quiz).count()
@@ -13426,6 +13518,8 @@ def student_assigned_tests(request):
     ).select_related('test', 'batch', 'batch__course_name').order_by('-assigned_date')
 
     def assignment_window(assignment):
+        if assignment.duration_minutes:
+            return None, None
         test = assignment.test
         start = assignment.start_time or test.start_time
         end = assignment.end_time
@@ -13434,6 +13528,9 @@ def student_assigned_tests(request):
         return start, end
 
     def test_status(assignment):
+        if assignment.duration_minutes:
+            start, end = _two_day_window(assignment.test_date)
+            return 'Upcoming' if timezone.now() < start else 'Expired' if timezone.now() >= end else 'Active'
         test = assignment.test
         scheduled_date = assignment.test_date or test.test_date
         if not scheduled_date:
@@ -13469,7 +13566,8 @@ def student_assigned_tests(request):
             'test_date': a.test_date or test.test_date,
             'start_time': assignment_window(a)[0],
             'end_time': assignment_window(a)[1],
-            'duration_minutes': (
+            'two_day_window': bool(a.duration_minutes),
+            'duration_minutes': a.duration_minutes or (
                 int((datetime.combine(timezone.localdate(), assignment_window(a)[1]) - datetime.combine(timezone.localdate(), assignment_window(a)[0])).total_seconds() / 60)
                 if assignment_window(a)[0] and assignment_window(a)[1] else test.duration_minutes
             ),
@@ -13553,10 +13651,13 @@ def student_take_test(request, test_id):
             assignment for assignment in assignments
             if assignment.test_date or test.test_date
         ]
-        if scheduled_assignments and not any((assignment.test_date or test.test_date) == today for assignment in scheduled_assignments):
+        if scheduled_assignments and not any(a.duration_minutes for a in assignments) and not any((assignment.test_date or test.test_date) == today for assignment in scheduled_assignments):
             return Response({'error': 'This test can be attended only on its scheduled date.'}, status=400)
 
         def assignment_is_open(assignment):
+            if assignment.duration_minutes:
+                start, end = _two_day_window(assignment.test_date)
+                return start <= timezone.now() < end
             scheduled_date = assignment.test_date or test.test_date
             if scheduled_date and scheduled_date != today:
                 return False
@@ -13576,6 +13677,12 @@ def student_take_test(request, test_id):
         # ? ONE TIME ATTEMPT - Check if already taken
         open_assignments = [assignment for assignment in assignments if assignment_is_open(assignment)]
         assignment = max(open_assignments, key=lambda item: item.assigned_date)
+        if request.data.get('assignment_id'):
+            assignment = next((a for a in open_assignments if str(a.pk) == str(request.data['assignment_id'])), None)
+            if not assignment:
+                return Response({'error': 'Assignment unavailable.'}, status=400)
+        if assignment.duration_minutes and not _clock_valid(student, _clock_spec(student, 'test', test_id, assignment.pk)):
+            return Response({'error': 'Your attempt has not started or its duration has expired.'}, status=400)
         if TestResult.objects.filter(student=student, test=test, submitted_at__gte=assignment.assigned_date).exists():
             return Response({'error': 'You have already taken this test. Only one attempt allowed.'}, status=400)
         
