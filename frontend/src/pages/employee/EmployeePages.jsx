@@ -2085,11 +2085,18 @@ function SessionsModal({ batch, onClose }) {
                       <input
                         type="checkbox"
                         checked={draft[s.id] ?? !!s.staff_completed}
-                        disabled={!editing || saving}
+                        disabled={saving || toggling !== null || (!editing && !!s.staff_completed)}
                         aria-label={`Session ${s.session_number} completed`}
-                        onChange={event => { const checked = event.target.checked; setDraft(prev => ({ ...prev, [s.id]: checked })) }}
+                        onChange={event => {
+                          const checked = event.target.checked
+                          if (editing) {
+                            setDraft(prev => ({ ...prev, [s.id]: checked }))
+                          } else if (checked && !s.staff_completed) {
+                            persistSession(s)
+                          }
+                        }}
                         style={{ width: 20, height: 20, cursor: 'pointer', accentColor: T.sage }}
-                        title={s.staff_completed ? 'Click to unmark' : 'Click to mark as completed'}
+                        title={s.staff_completed ? (editing ? 'Click to unmark' : 'Use Edit to unmark this session') : 'Click to mark as completed'}
                       />
                     ) : (
                       <i className={`fas ${s.staff_completed ? 'fa-check-circle' : 'fa-circle'}`} style={{ fontSize: 20, color: s.staff_completed ? T.sage : T.slate }} />
@@ -5259,7 +5266,7 @@ export function ViewTests() {
     const id = String(batchId)
     setAssignmentSchedules(prev => prev[id] ? prev : {
       ...prev,
-      [id]: { test_date: selectedTest?.test_date || '', start_time: (selectedTest?.start_time || '').slice(0, 5), end_time: '' },
+      [id]: { test_date: '', duration_minutes: selectedTest?.duration_minutes || 30 },
     })
     setSelectedBatchIds(prev => (
       prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
@@ -5272,8 +5279,7 @@ export function ViewTests() {
     setSelectedBatchIds(currentAssignments.map(item => String(item.id)))
     setAssignmentSchedules(Object.fromEntries(currentAssignments.map(item => [String(item.id), {
       test_date: item.test_date || test.test_date || '',
-      start_time: (item.start_time || test.start_time || '').slice(0, 5),
-      end_time: (item.end_time || '').slice(0, 5),
+      duration_minutes: item.duration_minutes || parseInt(assignmentDuration(item)) || test.duration_minutes || 30,
     }])))
     setShowAssignModal(true)
   }
@@ -5291,8 +5297,8 @@ export function ViewTests() {
     if (!selectedTest) {
       return
     }
-    if (selectedBatchIds.some(id => !assignmentSchedules[id]?.test_date || !assignmentSchedules[id]?.start_time || !assignmentSchedules[id]?.end_time)) {
-      toast.error('Set date, start time, and end time for every selected batch')
+    if (selectedBatchIds.some(id => !assignmentSchedules[id]?.test_date || !(Number(assignmentSchedules[id]?.duration_minutes) > 0))) {
+      toast.error('Choose a date and duration for every selected batch')
       return
     }
     try {
@@ -5468,7 +5474,7 @@ export function ViewTests() {
                 const batchId = String(batch.id)
                 const isSelected = selectedBatchIds.includes(batchId)
                 const schedule = assignmentSchedules[batchId] || {}
-                const windowText = schedule.test_date && schedule.start_time && schedule.end_time ? `${schedule.test_date}, ${schedule.start_time} - ${schedule.end_time} (${assignmentDuration(schedule)})` : 'Schedule not set'
+                const windowText = schedule.test_date ? `${schedule.test_date}, ${schedule.duration_minutes} minutes` : 'Schedule not set'
                 return <div key={batch.id} onMouseEnter={() => setHoveredAssignmentBatchId(batchId)} onMouseLeave={() => setHoveredAssignmentBatchId(null)} style={{ padding: '9px 8px', borderRadius: 6, borderBottom: `1px solid ${T.border}` }}>
                   <label title={`Test window: ${windowText}`} style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
                     <input type="checkbox" checked={isSelected} onChange={() => toggleAssignBatch(batch.id)} />
@@ -5477,9 +5483,8 @@ export function ViewTests() {
                   </label>
                   {isSelected && hoveredAssignmentBatchId === batchId && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10, padding: '10px 0 2px 28px' }}>
                     <div><label className="employee-hint">Date</label><input type="date" className="employee-input" value={schedule.test_date || ''} onChange={e => setAssignmentSchedules(prev => ({ ...prev, [batchId]: { ...schedule, test_date: e.target.value } }))} /></div>
-                    <div><label className="employee-hint">Start Time</label><input type="time" className="employee-input" value={schedule.start_time || ''} onChange={e => setAssignmentSchedules(prev => ({ ...prev, [batchId]: { ...schedule, start_time: e.target.value } }))} /></div>
-                    <div><label className="employee-hint">End Time</label><input type="time" className="employee-input" value={schedule.end_time || ''} onChange={e => setAssignmentSchedules(prev => ({ ...prev, [batchId]: { ...schedule, end_time: e.target.value } }))} /></div>
-                    <small className="employee-hint" style={{ gridColumn: '1 / -1' }}>{assignmentDuration(schedule) ? `Duration: ${assignmentDuration(schedule)}` : 'Set the test time for this batch.'}</small>
+                    <label className="employee-hint">Duration (minutes)<input type="number" min="1" max="2880" className="employee-input" value={schedule.duration_minutes ?? ''} onChange={e => setAssignmentSchedules(prev => ({ ...prev, [batchId]: { ...schedule, duration_minutes: e.target.value } }))} /></label>
+                    <small className="employee-hint" style={{gridColumn:'1 / -1'}}>This test expires two days after the assigned date begins. The timer starts when the student opens the test.</small>
                   </div>}
                 </div>
               })}
@@ -5499,7 +5504,7 @@ export function ViewTests() {
         </Modal>
       )}
 
-      {viewAssignedTest && <Modal open onClose={() => setViewAssignedTest(null)} title="Assigned Batches" size="md"><div style={{ display: 'grid', gap: 10 }}>{(viewAssignedTest.assigned_batch_details || []).map(batch => <div key={batch.id} style={{ padding: '12px 14px', border: `1px solid ${T.border}`, borderRadius: 10 }}><strong>{getBatchDisplayName(batch)}</strong><div className="employee-hint">Assigned: {batch.assigned_at ? new Date(batch.assigned_at).toLocaleDateString('en-IN') : '-'}</div><div className="employee-hint">Window: {batch.start_time || viewAssignedTest.start_time || '-'} - {batch.end_time || '-'}</div></div>)}</div></Modal>}
+      {viewAssignedTest && <Modal open onClose={() => setViewAssignedTest(null)} title="Assigned Batches" size="md"><div style={{ display: 'grid', gap: 10 }}>{(viewAssignedTest.assigned_batch_details || []).map(batch => <div key={batch.id} style={{ padding: '12px 14px', border: `1px solid ${T.border}`, borderRadius: 10 }}><strong>{getBatchDisplayName(batch)}</strong><div className="employee-hint">Assigned: {batch.assigned_at ? new Date(batch.assigned_at).toLocaleDateString('en-IN') : '-'}</div><div className="employee-hint">{batch.test_date} · {batch.duration_minutes ? `${batch.duration_minutes} minutes · Available for two days` : `${batch.start_time || '-'} - ${batch.end_time || '-'}`}</div></div>)}</div></Modal>}
       {showAssignmentSummary && <Modal open onClose={() => setShowAssignmentSummary(false)} title="Test Assignment Details" size="lg">{assignmentSummaryRows.length ? <div style={{ overflowX: 'auto' }}><table className="employee-table" style={{ minWidth: 600 }}><thead><tr><th>Test</th><th>Batch</th><th>Assigned Date</th></tr></thead><tbody>{assignmentSummaryRows.map((item, index) => <tr key={`${item.testId}-${item.id}-${index}`}><td>{item.testTitle}</td><td>{getBatchDisplayName(item)}</td><td>{item.assigned_at ? new Date(item.assigned_at).toLocaleString('en-IN') : '-'}</td></tr>)}</tbody></table></div> : <Empty msg="No test assignments found for this month" icon="fa-share-alt" />}</Modal>}
 
       {/* Delete Confirmation Modal */}
@@ -6129,7 +6134,7 @@ export function ManageQuizzes() {
 
   const openBatchAssignment = (quiz) => {
     setAssignQuiz(quiz)
-    setBatchSchedules(quiz.batch_schedules || {})
+    setBatchSchedules(Object.fromEntries(Object.entries(quiz.batch_schedules || {}).map(([id,s]) => [id,{test_date:s.test_date,duration_minutes:s.duration_minutes || (s.end_time && s.start_time && (Date.parse('2000-01-01T'+s.end_time)-Date.parse('2000-01-01T'+s.start_time))/60000) || quiz.duration_minutes || 30}])))
     setSelectedBatchIds((quiz.assigned_batch_details || []).map(batch => String(batch.id)))
   }
 
@@ -6310,14 +6315,14 @@ export function ManageQuizzes() {
               const checked = selectedBatchIds.includes(batchId)
               return (
                 <div key={batch.id} style={{ padding: 12, border: `1px solid ${checked ? T.amber : T.border}`, borderRadius: 8 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }} title={batchSchedules[batchId] ? `${batchSchedules[batchId].test_date || ''} ${batchSchedules[batchId].start_time || ''} - ${batchSchedules[batchId].end_time || ''}` : ''}>
+                <label style={{display:'flex', alignItems:'center',gap:10}} title={batchSchedules[batchId]?.test_date || ''}>
                   <input type="checkbox" checked={checked} onChange={() => toggleBatchSelection(batch.id)} />
                   <span style={{ fontWeight: 700 }}>{batch.batch_code || batch.batch_number}</span>
                   <span className="employee-hint">{batch.course_name_display || ''}</span>
                 </label>
                 {checked && <div style={{ display: 'grid', gap: 8, marginTop: 12 }}>
-                  {[['test_date', 'Date', 'date'], ['start_time', 'Start time', 'time'], ['end_time', 'End time', 'time']].map(([key, label, type]) => <label key={key} className="employee-label">{label}<input className="employee-input" type={type} value={(batchSchedules[batchId]?.[key] || '').slice(0, type === 'time' ? 5 : 10)} onChange={e => setBatchSchedules(previous => ({ ...previous, [batchId]: { ...previous[batchId], [key]: e.target.value } }))} /></label>)}
-                  {batchSchedules[batchId]?.start_time && batchSchedules[batchId]?.end_time && <small>Duration: {Math.max(0, (new Date(`2000-01-01T${batchSchedules[batchId].end_time}`) - new Date(`2000-01-01T${batchSchedules[batchId].start_time}`)) / 60000)} minutes</small>}
+                  {[['test_date','Date','date'],['duration_minutes','Duration (minutes)','number']].map(([key,label,type]) => <label key={key} className="employee-label">{label}<input className="employee-input" type={type} min={type==='number'?1:undefined} max={type==='number'?2880:undefined} value={batchSchedules[batchId]?.[key] ?? ''} onChange={e => setBatchSchedules(prev=>({...prev,[batchId]:{...prev[batchId],[key]:e.target.value}}))}/></label>)}
+                  <small>This quiz expires two days after the assigned date begins. The timer starts when the student begins the quiz.</small>
                 </div>}
                 </div>
               )

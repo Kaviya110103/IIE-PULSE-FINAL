@@ -3416,6 +3416,12 @@ export function StudentTests() {
   useEffect(() => { loadTests() }, [])
 
   const startTest = async (test) => {
+    if (test.two_day_window) {
+      try {
+        const clock = await api.post(`/assessments/test/${test.test_id}/start/`, {assignment_id:test.id})
+        test = {...test, deadline:clock.data.deadline}
+      } catch (err) { return toast.error(err.response?.data?.error || 'Unable to start test') }
+    }
     // Only uploaded question papers skip the question API. Manually created
     // technical tests still have questions that students must be able to read.
     if (test.creation_method === 'upload') {
@@ -3477,6 +3483,7 @@ export function StudentTests() {
                       <span><i className="fas fa-user-tie" style={{ marginRight: 6 }} />{test.trainer || 'Trainer'}</span>
                       <span><i className="far fa-calendar-alt" style={{ marginRight: 6 }} />{test.test_date || 'Date not set'} {test.start_time ? `- ${test.start_time}${test.end_time ? ` to ${test.end_time}` : ''}` : ''}</span>
                       <span><i className="far fa-clock" style={{ marginRight: 6 }} />{test.duration_minutes || 0} minutes</span>
+                      {test.two_day_window && <small>This test is available for two days from the assigned date. Submit before your timer or the availability window ends, whichever comes first.</small>}
                     </div>
                     <button
                       className="student-btn student-btn-primary"
@@ -3592,12 +3599,22 @@ function TakeTestComponent({ test, onDone }) {
   const [submissionFile, setSubmissionFile] = useState(null)
   const [submissionFiles, setSubmissionFiles] = useState([])
   const questions = test.questions || []
+  const [clockNow, setClockNow] = useState(Date.now)
+  const secondsLeft = Math.max(0, Math.ceil((Date.parse(test.deadline) - clockNow) / 1000))
+  const clockLabel = test.deadline ? `Time left: ${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}` : ''
+  useEffect(() => {
+    if (!test.deadline || result) return
+    const tick = setInterval(() => setClockNow(Date.now()), 1000)
+    const timer = setTimeout(() => { toast.error('Your test time has expired.'); onDone() }, Math.max(0, Date.parse(test.deadline) - Date.now()))
+    return () => { clearTimeout(timer); clearInterval(tick) }
+  }, [test.deadline, result, onDone])
 
   const submitUploadTest = async () => {
     if (!submissionFile && submissionFiles.length === 0) return toast.error('Please choose your answer file or folder.')
     setSubmitting(true)
     try {
       const fd = new FormData()
+      fd.append('assignment_id', test.id)
       if (submissionFiles.length > 0) {
         submissionFiles.forEach(file => fd.append('submission_files', file))
       } else {
@@ -3624,7 +3641,7 @@ function TakeTestComponent({ test, onDone }) {
         <StudentStyles />
         <StudentPageHeader
           title={test.test_title || test.title || 'Technical Test'}
-          sub={`${test.course_name || 'Course'} - ${test.test_date || 'Date not set'} ${test.start_time ? `- ${test.start_time}${test.end_time ? ` to ${test.end_time}` : ''}` : ''}`}
+          sub={clockLabel || `${test.course_name || 'Course'} - ${test.test_date || 'Date not set'}`}
           btn={<button className="student-btn student-btn-ghost" onClick={onDone}>Back to Tests</button>}
         />
         <div className="student-card" style={{ maxWidth: 720, margin: '0 auto' }}>
@@ -3684,7 +3701,7 @@ function TakeTestComponent({ test, onDone }) {
         <StudentStyles />
         <StudentPageHeader
           title={test.test_title}
-          sub={`${test.course_name || 'Course'} - ${test.test_date || 'Date not set'} ${test.start_time ? `- ${test.start_time}${test.end_time ? ` to ${test.end_time}` : ''}` : ''}`}
+          sub={clockLabel || `${test.course_name || 'Course'} - ${test.test_date || 'Date not set'}`}
           btn={<button className="student-btn student-btn-ghost" onClick={onDone}>Back to Tests</button>}
         />
         <div className="student-card">
@@ -3749,7 +3766,7 @@ function TakeTestComponent({ test, onDone }) {
 
     setSubmitting(true)
     try {
-      const response = await api.post(`/tests/${test.test_id}/take/`, { answers })
+      const response = await api.post(`/tests/${test.test_id}/take/`, { answers, assignment_id:test.id })
 
       // Show success message
       toast.success('Test submitted successfully!')
@@ -3851,7 +3868,7 @@ function TakeTestComponent({ test, onDone }) {
       <div className="student-page-header" style={{ justifyContent: 'space-between' }}>
         <div>
           <h3>{test.test_title}</h3>
-          <p>Question {current + 1} of {questions.length}</p>
+          <p>Question {current + 1} of {questions.length} {clockLabel}</p>
         </div>
         <button className="student-btn student-btn-ghost student-btn-sm" onClick={onDone}>
           Exit
@@ -4061,7 +4078,7 @@ export function StudentQuizList() {
                       </div>
                       {q.user_attempts > 0 && q.best_score && <div className="student-alert-info" style={{ marginBottom: 12, padding: '6px 12px' }}><i className="fas fa-star" /> Best Score: {q.best_score}%</div>}
                       {(q.start_date || q.end_date) && <div style={{ fontSize: 12, marginBottom: 8 }}>{q.start_date ? new Date(q.start_date).toLocaleString('en-IN') : ''} {q.end_date ? `- ${new Date(q.end_date).toLocaleString('en-IN')}` : ''}</div>}
-                      {Object.entries(q.batch_schedules || {}).map(([id, schedule]) => <div key={id} style={{ fontSize: 12, marginBottom: 8 }}>{schedule.test_date} {schedule.start_time} - {schedule.end_time}</div>)}
+                      {Object.entries(q.batch_schedules || {}).map(([id, schedule]) => <div key={id} style={{ fontSize: 12, marginBottom: 8 }}>{schedule.test_date} · {schedule.duration_minutes ? `${schedule.duration_minutes} minutes. This quiz is available for two days from the assigned date. Submit before your timer or the availability window ends, whichever comes first.` : `${schedule.start_time} - ${schedule.end_time}`}</div>)}
                       <button className="student-btn student-btn-primary" style={{ width: 'auto', padding: '8px 13px' }} disabled={q.status === 'upcoming' || q.status === 'expired'} onClick={() => setActiveQuiz(q)}>{q.status === 'upcoming' ? 'Upcoming' : q.status === 'expired' ? 'Expired' : q.user_attempts > 0 ? '🔄 Retake Quiz' : '▶️ Start Quiz'}</button>
                     </div>
                   </div>
@@ -4143,6 +4160,7 @@ function TakeQuiz({ quiz, onDone }) {
   const [result, setResult] = useState(null)
   const [current, setCurrent] = useState(0)
   const [timeLeft, setTimeLeft] = useState(quiz.duration_minutes * 60)
+  const deadlineRef = useRef(0)
   const [quizStarted, setQuizStarted] = useState(false)
   const [agreedToRules, setAgreedToRules] = useState(false)
   const confirmDialogOpenRef = useRef(false)
@@ -4171,6 +4189,15 @@ function TakeQuiz({ quiz, onDone }) {
   }
 
   const handleStartQuiz = async () => {
+    let seconds = quiz.duration_minutes * 60
+    if (quiz.two_day_window) {
+      try {
+        const clock = await api.post(`/assessments/quiz/${quiz.id}/start/`)
+        seconds = clock.data.seconds
+      } catch (err) { return toast.error(err.response?.data?.error || 'Unable to start quiz') }
+    }
+    deadlineRef.current = Date.now() + seconds * 1000
+    setTimeLeft(seconds)
     setQuizStarted(true)
     await enterQuizFullscreen()
   }
@@ -4182,8 +4209,8 @@ function TakeQuiz({ quiz, onDone }) {
 
   useEffect(() => {
     if (!quizStarted || result) return
-    if (timeLeft <= 0) { submitQuiz({ skipConfirm: true }); return }
-    const timer = setInterval(() => setTimeLeft(prev => prev - 1), 1000)
+    if (timeLeft <= 0) { submitQuiz({ skipConfirm: true, timedOut: true }); return }
+    const timer = setInterval(() => setTimeLeft(Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000))), 250)
     return () => clearInterval(timer)
   }, [timeLeft, quizStarted, result])
 
@@ -4199,7 +4226,7 @@ function TakeQuiz({ quiz, onDone }) {
     return `${mins}:${secs.toString().padStart(2, '0')}`
   }
 
-  const submitQuiz = async ({ skipConfirm = false, autoEnd = false } = {}) => {
+  const submitQuiz = async ({ skipConfirm = false, autoEnd = false, timedOut = false } = {}) => {
     if (submitting) return
     const answeredCount = Object.keys(answers).length
     if (!skipConfirm && answeredCount < questions.length) {
@@ -4210,7 +4237,7 @@ function TakeQuiz({ quiz, onDone }) {
     }
     setSubmitting(true)
     try {
-      const response = await api.post(`/quiz/${quiz.id}/take/`, { answers })
+      const response = await api.post(`/quiz/${quiz.id}/take/`, { answers, auto_submitted: timedOut })
       try {
         const resultResponse = await api.get(`/quiz/result/${response.data.attempt_id}/`)
         setResult(resultResponse.data)
@@ -4226,7 +4253,7 @@ function TakeQuiz({ quiz, onDone }) {
           questions: [],
         })
       }
-      toast.success(autoEnd ? 'Quiz ended because you switched away from the quiz window.' : 'Quiz submitted successfully!')
+      toast.success(timedOut ? 'Time is up. Your quiz has been submitted.' : autoEnd ? 'Quiz ended because you switched away from the quiz window.' : 'Quiz submitted successfully!')
     } catch (err) {
       toast.error(err.response?.data?.error || 'Submission failed')
     }
@@ -4355,7 +4382,7 @@ function TakeQuiz({ quiz, onDone }) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               {[['A', q.option_a], ['B', q.option_b], ['C', q.option_c], ['D', q.option_d]].filter(([, val]) => val && val.trim()).map(([key, opt]) => (
                 <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px', borderRadius: 10, border: `2px solid ${answers[q.id] === key ? T.amber : T.border}`, background: answers[q.id] === key ? `${T.amber}10` : '#fff', cursor: 'pointer' }}>
-                  <input type="radio" name={`q-${q.id}`} value={key} checked={answers[q.id] === key} onChange={() => setAnswers(prev => ({ ...prev, [q.id]: key }))} style={{ accentColor: T.amber }} />
+                  <input type="radio" name={`q-${q.id}`} value={key} checked={answers[q.id] === key} disabled={submitting || timeLeft <= 0} onChange={() => { if (Date.now() < deadlineRef.current) setAnswers(prev => ({ ...prev, [q.id]: key })) }} style={{ accentColor: T.amber }} />
                   <span style={{ fontWeight: 600 }}>{key}.</span> <span>{opt}</span>
                 </label>
               ))}
