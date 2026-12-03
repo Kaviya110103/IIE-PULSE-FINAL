@@ -1,6 +1,7 @@
 import { Ionicons, MaterialIcons } from "@expo/vector-icons";
+import { useFocusEffect } from "@react-navigation/native";
 import { router } from "expo-router";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -83,15 +84,18 @@ export default function QuizHome() {
   const loadData = async () => {
     try {
       setLoading(true);
-      const [quizResponse, testResponse, resultResponse] = await Promise.all([
+      const [quizResponse, testResponse, resultResponse] = await Promise.allSettled([
         api.get("/quiz/student/"),
         api.get("/student-tests/"),
         api.get("/test-results/"),
       ]);
-
-      setExcelQuizzes(quizResponse.data?.results || []);
-      setAssignedTests(Array.isArray(testResponse.data) ? testResponse.data : []);
-      setTestResults(resultResponse.data?.results || []);
+      if (quizResponse.status === "fulfilled") setExcelQuizzes(quizResponse.value.data?.results || []);
+      if (testResponse.status === "fulfilled") {
+        const rows = testResponse.value.data;
+        setAssignedTests(Array.isArray(rows) ? rows : rows?.results || []);
+      }
+      if (resultResponse.status === "fulfilled") setTestResults(resultResponse.value.data?.results || []);
+      if (testResponse.status === "rejected") throw testResponse.reason;
     } catch (error: any) {
       Alert.alert(
         "Error",
@@ -102,9 +106,7 @@ export default function QuizHome() {
     }
   };
 
-  useEffect(() => {
-    loadData();
-  }, []);
+  useFocusEffect(React.useCallback(() => { loadData(); }, []));
 
   const completedTestIds = useMemo(() => {
     return new Set(testResults.map((result) => result.test_id));
@@ -139,6 +141,10 @@ export default function QuizHome() {
   };
 
   const startAssignedTest = (test: AssignedTestItem) => {
+    if (test.status && test.status !== "Active") {
+      Alert.alert("Test unavailable", test.status === "Expired" ? "This test has expired. Ask your mentor to assign a new date." : "This test is not open yet.");
+      return;
+    }
     if (test.has_submission ?? completedTestIds.has(test.test_id)) {
       Alert.alert("Already completed", "You have already attended this test.");
       return;
@@ -311,12 +317,13 @@ export default function QuizHome() {
                         </Pressable>
                       )}
                       <Pressable
-                        style={styles.startBtn}
+                        style={[styles.startBtn, test.status && test.status !== "Active" && { opacity: 0.5 }]}
+                        disabled={Boolean(test.status && test.status !== "Active")}
                         onPress={() => startAssignedTest(test)}
                       >
                         <MaterialIcons name={Number(test.total_questions || 0) ? "play-arrow" : "upload-file"} size={22} color="#fff" />
                         <Text style={styles.startBtnText}>
-                          {Number(test.total_questions || 0) ? "Start Test" : "Answer File"}
+                          {test.status === "Expired" ? "Expired" : test.status === "Upcoming" ? "Upcoming" : Number(test.total_questions || 0) ? "Start Test" : "Answer File"}
                         </Text>
                       </Pressable>
                     </View>

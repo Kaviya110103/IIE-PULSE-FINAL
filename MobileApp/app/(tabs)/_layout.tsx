@@ -30,6 +30,8 @@ const drawerItems: Array<{
   { key: "practice", label: "Practice Your Skillset", icon: "clipboard-outline", module: "practice" },
   { key: "calendar", label: "Calendar", icon: "calendar-outline", module: "calendar" },
   { key: "materials", label: "Materials", icon: "book-outline", route: "/(tabs)/materials" },
+  { key: "reports", label: "Reports", icon: "document-text-outline", route: "/course-documents?mode=reports" },
+  { key: "certificates", label: "Certificates", icon: "ribbon-outline", route: "/course-documents?mode=certificates" },
   { key: "fee-status", label: "Fee Status", icon: "cash-outline", route: "/feestatus" },
   { key: "support", label: "Support", icon: "help-buoy-outline", route: "/support" },
   { key: "gallery", label: "Gallery", icon: "image-outline", module: "gallery" },

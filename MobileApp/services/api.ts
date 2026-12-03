@@ -6,7 +6,7 @@ const PRODUCTION_API = "https://iiepulse.indrainstitute.com/api/";
 const LOCAL_WEB_API = "http://127.0.0.1:8000/api/";
 const DEV_LAN_API =
   typeof __DEV__ !== "undefined" && __DEV__
-    ? process.env.EXPO_PUBLIC_LOCAL_API_URL || LOCAL_WEB_API
+    ? process.env.EXPO_PUBLIC_LOCAL_API_URL || PRODUCTION_API
     : "";
 const LOCAL_LAN_API = DEV_LAN_API || PRODUCTION_API;
 const DEFAULT_API =
@@ -245,6 +245,8 @@ function getApiErrorMessage(error: any, fallback = "Request failed") {
 }
 
 export type GuestRegistrationPayload = {
+  legal_accepted?: boolean;
+  legal_version?: string;
   name: string;
   email: string;
   mobile: string;
@@ -460,26 +462,29 @@ async function postLoginWithFallback(payload: LoginPayload) {
   for (const baseUrl of getCandidateApiBaseUrls()) {
     attemptedUrls.push(baseUrl);
 
-    try {
-      const response = await axios.post(`${baseUrl}auth/login/`, payload, {
-        timeout: 15000,
-        headers: { "Content-Type": "application/json" },
-      });
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const response = await axios.post(`${baseUrl}auth/login/`, payload, {
+          timeout: 20000,
+          headers: { "Content-Type": "application/json" },
+        });
 
-      api.defaults.baseURL = baseUrl;
-      console.log("LOGIN API:", baseUrl);
-      return response;
-    } catch (error: any) {
-      const isNetworkError =
-        !error?.response && String(error?.message).toLowerCase() === "network error";
-
-      if (!isNetworkError) {
-        throw error;
+        api.defaults.baseURL = baseUrl;
+        console.log("LOGIN API:", baseUrl);
+        return response;
+      } catch (error: any) {
+        const isNetworkError = !error?.response;
+        const isTransient = isNetworkError || error.response.status >= 500;
+        if (!isTransient) throw error;
+        if (attempt < 2) {
+          await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+          continue;
+        }
+        if (!isNetworkError) throw error;
+        lastNetworkError = error;
+        error.apiBaseUrls = attemptedUrls;
+        console.log("LOGIN API FAILED:", baseUrl, error?.message || "Network error");
       }
-
-      lastNetworkError = error;
-      error.apiBaseUrls = attemptedUrls;
-      console.log("LOGIN API FAILED:", baseUrl, error?.message || "Network error");
     }
   }
 
@@ -526,6 +531,7 @@ async function postOtpWithFallback(endpoint: string, payload: OtpSendPayload | O
 }
 
 async function persistStudentSession(data: any) {
+  await AsyncStorage.removeItem(GUEST_SESSION_KEY);
   if (data?.access) {
     await AsyncStorage.setItem("access_token", data.access);
   }
@@ -724,6 +730,9 @@ export async function resetStudentPassword(email: string, otp: string, newPasswo
 }
 
 export async function registerGuest(payload: GuestRegistrationPayload) {
+  if (payload.legal_accepted !== true || payload.legal_version !== "2026-11-27") {
+    return { success: false, error: "Please accept the Privacy Policy and Terms & Conditions." };
+  }
   try {
     try {
       const response = await axios.post(`${API_BASE_URL}public-users/register/`, payload, {
@@ -741,6 +750,7 @@ export async function registerGuest(payload: GuestRegistrationPayload) {
           error: getApiErrorMessage(serverError, "Guest registration failed"),
         };
       }
+      return { success: false, error: "Unable to register. Check your connection and try again." };
     }
 
     const users = await getGuestUsers();
@@ -784,6 +794,28 @@ export async function registerGuest(payload: GuestRegistrationPayload) {
   }
 }
 
+let publicRefreshPending: Promise<boolean> | null = null;
+
+export async function refreshPublicStudentSession(): Promise<boolean> {
+  if (publicRefreshPending) return publicRefreshPending;
+  publicRefreshPending = (async () => {
+    try {
+      const guest = JSON.parse(await AsyncStorage.getItem(GUEST_SESSION_KEY) || "null");
+      if (!guest?.public_session) return false;
+      const response = await axios.post(`${API_BASE_URL}public-users/login/`, {
+        username: guest.username, public_session: guest.public_session,
+        device_id: await getMobileDeviceId(),
+      }, { timeout: 8000 });
+      const data = response.data?.data;
+      if (data?.user_type !== "student" || !data.access) return false;
+      await persistStudentSession(data);
+      return true;
+    } catch { return false; }
+  })();
+  try { return await publicRefreshPending; }
+  finally { publicRefreshPending = null; }
+}
+
 export async function loginGuest(usernameInput: string, passwordInput: string) {
   try {
     const loginId = usernameInput.trim().toLowerCase();
@@ -793,11 +825,16 @@ export async function loginGuest(usernameInput: string, passwordInput: string) {
       const response = await axios.post(`${API_BASE_URL}public-users/login/`, {
         username: loginId,
         password,
+        device_id: await getMobileDeviceId(),
       }, {
         timeout: 8000,
         headers: { "Content-Type": "application/json" },
       });
       const guestUser = response.data?.data || response.data;
+      if (guestUser.user_type === "student" && guestUser.access) {
+        await persistStudentSession(guestUser);
+        return { success: true, data: guestUser };
+      }
 
       await AsyncStorage.multiRemove([
         "access_token",
@@ -814,6 +851,7 @@ export async function loginGuest(usernameInput: string, passwordInput: string) {
           name: guestUser.name,
           email: guestUser.email,
           mobile: guestUser.mobile,
+          public_session: guestUser.public_session,
           user_type: "public",
         })
       );

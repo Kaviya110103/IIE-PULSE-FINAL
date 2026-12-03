@@ -110,6 +110,18 @@ export function StudentStyles() {
         overflow: hidden;
         margin-bottom: 24px;
       }
+      .student-welcome-note { padding: 24px; border-left: 4px solid ${T.teal}; }
+      .student-welcome-note h2 { margin: 0 0 8px; font-size: 24px; }
+      .student-welcome-note p { margin: 0 0 16px; line-height: 1.6; }
+      .student-welcome-note ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-height: 1.55; }
+      .student-certificate-celebration .student-proud-subtitle { font-size: 17px; font-weight: 600; }
+      .student-certificate-celebration { height: auto; min-height: 286px; }
+      .student-certificate-celebration .student-proud-slide { height: auto; min-height: 286px; }
+      .student-certificate-celebration .student-proud-title { font-size: 38px; overflow-wrap: anywhere; }
+      .student-certificate-celebration .student-proud-art-card { animation: studentCertificatePop .7s ease-out both; }
+      @keyframes studentCertificatePop { from { transform: scale(.5) rotate(-12deg); opacity: 0; } to { transform: scale(1) rotate(0); opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) { .student-certificate-celebration .student-proud-art-card { animation: none; } }
+      @media (max-width: 640px) { .student-certificate-celebration .student-proud-title { font-size: 28px; } }
       .student-card-header {
         padding: 16px 22px;
         border-bottom: 1px solid ${T.border};
@@ -1505,6 +1517,7 @@ const STUDENT_JOIN_FORM_URL = 'https://forms.gle/nKXHiEnnZHZeegig7'
 
 export function StudentDashboard() {
   const [data, setData] = useState(null)
+  const [newCertificate, setNewCertificate] = useState(null)
   const [liveNews, setLiveNews] = useState([])
   const [activeNewsIndex, setActiveNewsIndex] = useState(0)
   const [activeProudIndex, setActiveProudIndex] = useState(0)
@@ -1517,6 +1530,20 @@ export function StudentDashboard() {
   useEffect(() => {
     api.get('/dashboard/student/').then(r => setData(r.data)).finally(() => setLoading(false))
   }, [])
+
+  useEffect(() => {
+    const studentId = data?.student?.student_id
+    if (!studentId) return undefined
+    let active = true
+    const checkCertificates = () => api.get('/student/certificates/').then(({ data: response }) => {
+      if (!active) return
+      const unseen = (response?.results || []).find(item => !localStorage.getItem(`iie_certificate_seen_${studentId}_${item.id}`))
+      if (unseen) setNewCertificate(unseen)
+    }).catch(() => {})
+    checkCertificates()
+    const timer = setInterval(checkCertificates, 60000)
+    return () => { active = false; clearInterval(timer) }
+  }, [data?.student?.student_id])
 
   useEffect(() => {
     let alive = true
@@ -1598,6 +1625,10 @@ export function StudentDashboard() {
   const assignedBatchesCount = assignedBatchIds.size || (data?.student?.assigned_batch ? 1 : 0)
   const birthdayWish = data?.birthday_wish
   const isBirthday = Boolean(birthdayWish?.is_birthday)
+  const closeCertificateGreeting = () => {
+    if (newCertificate) localStorage.setItem(`iie_certificate_seen_${data?.student?.student_id}_${newCertificate.id}`, '1')
+    setNewCertificate(null)
+  }
 
   const stats = [
     { label: 'My Batches', value: assignedBatchesCount, icon: 'fa-layer-group', color: T.navy, bgColor: 'rgba(15,27,45,0.1)', to: '/student/batches' },
@@ -1620,7 +1651,43 @@ export function StudentDashboard() {
           style={{ width: '100%', height: '72vh', border: 0, borderRadius: 12, background: '#fff' }}
         />
       </StudentModal>
-      <IIEProudCarousel activeIndex={activeProudIndex} />
+      {newCertificate ? (
+        <section className="student-card student-proud-card student-certificate-celebration" role="status" aria-label="Certificate ready">
+          <div className="student-proud-slide">
+            <div>
+              <div className="student-proud-kicker" style={{ backgroundColor: '#dcfce7', color: '#166534' }}>
+                <i className="fas fa-award" aria-hidden="true" /> Certificate issued
+              </div>
+              <h2 className="student-proud-title">Congratulations, <span>{data?.student?.first_name || 'Student'}!</span></h2>
+              <p className="student-proud-subtitle">Your {newCertificate.course_name} certificate is ready. We wish you every success in your career ahead.</p>
+              <div className="student-proud-lines" aria-hidden="true">
+                <span className="student-proud-line-long" style={{ backgroundColor: '#4caf81' }} />
+                <span className="student-proud-line-short" style={{ backgroundColor: '#f4a940' }} />
+              </div>
+              <button type="button" className="student-proud-action" onClick={() => { closeCertificateGreeting(); navigate('/student/certificates') }}>
+                View Certificate <span><i className="fas fa-arrow-right" aria-hidden="true" /></span>
+              </button>
+            </div>
+            <div className="student-proud-visual" aria-hidden="true">
+              <div className="student-proud-art-card" style={{ backgroundColor: '#dcfce7', color: '#166534' }}>
+                <span className="student-proud-art-halo" />
+                <span className="student-proud-art-icon" style={{ backgroundColor: '#166534' }}><i className="fas fa-certificate" /></span>
+              </div>
+            </div>
+          </div>
+        </section>
+      ) : data?.is_joining_day ? (
+        <section className="student-card student-welcome-note" aria-label="Welcome to IIE">
+          <h2>Welcome to IIE, {data?.student?.first_name || 'Student'}!</h2>
+          <p>We are delighted to have you with us. Please keep these course completion requirements in mind from your first day:</p>
+          <ul>
+            <li>Maintain at least 90% attendance.</li>
+            <li>Complete at least seven tests and seven quizzes, meeting the required passing score for each.</li>
+            <li>Pay your course fees in full by the applicable due dates.</li>
+            <li>Confirm every session as completed after your trainer marks it complete.</li>
+          </ul>
+        </section>
+      ) : <IIEProudCarousel activeIndex={activeProudIndex} />}
       {isBirthday ? (
         <div className="student-card student-birthday-card">
           <div className="student-birthday-confetti" aria-hidden="true">

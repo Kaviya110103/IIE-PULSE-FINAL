@@ -465,6 +465,7 @@ function EmployeeForm({ item, nextStaffId, onClose, onSaved }) {
   })
   const [photo, setPhoto] = useState(null)
   const [idProof, setIdProof] = useState(null)
+  const [signature, setSignature] = useState(null)
   const [saving, setSaving] = useState(false)
   const f = (k, v) => setForm(p => ({ ...p, [k]: v }))
 
@@ -485,6 +486,7 @@ function EmployeeForm({ item, nextStaffId, onClose, onSaved }) {
         fd.append('gender', form.gender)
         if (photo) fd.append('photo', photo)
         if (idProof) fd.append('id_proof', idProof)
+        if (signature) fd.append('signature', signature)
         await api.patch(`/employees/${item.id}/`, fd)
         toast.success('Employee updated!')
         onSaved()
@@ -492,6 +494,7 @@ function EmployeeForm({ item, nextStaffId, onClose, onSaved }) {
         Object.entries(form).forEach(([k, v]) => { if (v) fd.append(k, v) })
         if (photo) fd.append('photo', photo)
         if (idProof) fd.append('id_proof', idProof)
+        if (signature) fd.append('signature', signature)
         const r = await api.post('/employees/create/', fd)
         toast.success(r.data.message || 'Employee added!')
         onSaved(r.data.next_staff_id)
@@ -541,6 +544,10 @@ function EmployeeForm({ item, nextStaffId, onClose, onSaved }) {
             </FG>
             <FG label="ID Proof" hint="Optional — PDF, JPG, PNG">
               <Inp type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={e => setIdProof(e.target.files[0])} />
+            </FG>
+            <FG label="Signature" hint="Optional — image under 2 MB">
+              <Inp type="file" accept="image/*" onChange={e => setSignature(e.target.files[0])} />
+              <small>Please provide your digital signature. It will appear on your students' course completion certificates.</small>
             </FG>
             <FG label="Branch" required>
               <Sel value={form.branch} onChange={e => f('branch', e.target.value)} required>
@@ -1134,6 +1141,7 @@ function StudentForm({ item, publicUser, courses, counselorBranch, onClose, onSa
         }
       })
       fd.append('course_fee_overrides', JSON.stringify(feePayload))
+      if (!isEdit && publicUser?.id) fd.append('public_user_id', String(publicUser.id))
       if (photo) fd.append('photo', photo)
       if (isEdit) { await api.patch(`/students/${item.id}/`, fd); toast.success('Student updated!') }
       else {

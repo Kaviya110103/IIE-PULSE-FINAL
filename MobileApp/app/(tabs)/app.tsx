@@ -348,6 +348,8 @@ function AttemptScreen() {
       return;
     }
 
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 120000);
     try {
       setSubmitting(true);
       const formData = new FormData();
@@ -358,18 +360,25 @@ function AttemptScreen() {
         type: submissionFile.mimeType || "application/octet-stream",
       } as any);
 
-      const response = await api.post(`/tests/${quiz.id}/take/`, formData, {
-        headers: { "Content-Type": "multipart/form-data" },
+      const token = await AsyncStorage.getItem("access_token");
+      const response = await fetch(api.getUri({ url: `/tests/${quiz.id}/take/` }), {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: formData,
+        signal: controller.signal,
       });
+      const responseData = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(responseData.error || responseData.detail || `Upload failed (${response.status}).`);
 
       setResult({
-        ...response.data,
-        total_marks: response.data?.total_marks ?? response.data?.total_questions ?? 0,
+        ...responseData,
+        total_marks: responseData?.total_marks ?? responseData?.total_questions ?? 0,
         correct_count: 0,
       });
     } catch (error: any) {
-      Alert.alert("Error", error?.response?.data?.error || "Failed to submit test.");
+      Alert.alert("Error", error?.name === "AbortError" ? "Upload timed out. Please try again." : error?.message || "Failed to submit test.");
     } finally {
+      clearTimeout(timeout);
       setSubmitting(false);
     }
   };

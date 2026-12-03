@@ -8,6 +8,7 @@ import Login from './pages/auth/Login'
 import { PublicLanding, PublicRegistration, PublicCertificateLookup, PublicRestrictedPage, PublicUserPortal } from './pages/public/PublicAccess'
 import logo from './assets/IIE.png'
 import UserNotifications from './pages/common/UserNotifications'
+import CounselorIncompletion from './components/CertificateIncompletion'
 import './styles/global.css'
 
 // ── Admin ──────────────────────────────────────────────────────────────────
@@ -36,6 +37,7 @@ import {
   UploadQuiz, ManageQuizzes, StaffQuizResults, MentorStudentMonitoring, ReassignedStudents
 } from './pages/employee/EmployeePages'
 import DailyActivity from './pages/DailyActivity'
+import EmployeeProfile from './pages/employee/EmployeeProfile'
 
 // ── Counselor ──────────────────────────────────────────────────────────────
 import {
@@ -257,6 +259,7 @@ function AppRoutes() {
       {/* ── EMPLOYEE ──────────────────────────────────────────────── */}
       <Route path="/employee" element={<ProtectedRoute allowedRoles={['employee']}><AppLayout role="employee" /></ProtectedRoute>}>
         <Route index element={<EmployeeDashboard />} />
+        <Route path="profile" element={<EmployeeProfile />} />
         <Route path="students" element={<ViewStudents />} />
         <Route path="reassigned-students" element={<ReassignedStudents />} />
         <Route path="attendance" element={<MarkAttendance />} />
@@ -324,6 +327,7 @@ function AppRoutes() {
         <Route path="pending" element={<CounselorPendingRequests />} />
         <Route path="approved" element={<CounselorApprovedRequests />} />
         <Route path="completed-students" element={<CounselorCompletedStudents />} />
+        <Route path="incompletion" element={<CounselorIncompletion />} />
         <Route path="notifications" element={<UserNotifications />} />
       </Route>
 

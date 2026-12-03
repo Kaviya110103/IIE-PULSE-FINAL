@@ -108,6 +108,7 @@ if DATABASE_URL:
             ssl_require=DB_SSL,
         )
     }
+    DATABASES['default']['CONN_HEALTH_CHECKS'] = True
 elif os.getenv('DB_NAME'):
     DATABASES = {
         'default': {
@@ -118,6 +119,7 @@ elif os.getenv('DB_NAME'):
             'HOST': os.getenv('DB_HOST'),
             'PORT': os.getenv('DB_PORT'),
             'CONN_MAX_AGE': DB_CONN_MAX_AGE,
+            'CONN_HEALTH_CHECKS': True,
             'OPTIONS': {
                 'charset': 'utf8mb4',
                 'use_unicode': True,

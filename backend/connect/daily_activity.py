@@ -28,9 +28,15 @@ def parse_questions(upload):
         for row in reader:
             values = [(row[h] or '').strip() for h in headers]
             question, *options, key, explanation = values
-            if not all(values) or None in row or len(set(options)) != 4 or key.upper() not in ('A', 'B', 'C', 'D'):
-                raise ValidationError(f'Invalid row {reader.line_num}: supply four distinct options, an answer A-D and an explanation.')
-            questions.append(dict(question=question, options=options, correct=ord(key.upper()) - ord('A'), explanation=explanation))
+            answer = key.upper()
+            if answer in ('A', 'B', 'C', 'D'):
+                correct_index = ord(answer) - ord('A')
+            else:
+                matches = [index for index, option in enumerate(options) if option.casefold() == key.casefold()]
+                correct_index = matches[0] if len(matches) == 1 else None
+            if not all(values) or None in row or len({option.casefold() for option in options}) != 4 or correct_index is None:
+                raise ValidationError(f'Invalid row {reader.line_num}: supply four distinct options, an answer A-D or the exact option value, and an explanation.')
+            questions.append(dict(question=question, options=options, correct=correct_index, explanation=explanation))
             if len(questions) > 500:
                 raise ValidationError('A challenge can contain at most 500 questions.')
     except (UnicodeError, csv.Error) as exc:

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import api from '../../api/client'
 import toast from 'react-hot-toast'
+import { CertificateIncompletionTable, loadCertificateIncompletion, latestCertificateReport, hasCertificateReply, isCertificateReportResolved } from '../../components/CertificateIncompletion'
 import { useLocation, useNavigate } from 'react-router-dom'  // ← ADD THIS
 import { useAuth } from '../../context/AuthContext'  // ← ADD THIS
 
@@ -3559,6 +3560,13 @@ export function CompletedStudents() {
   const [publishingCertificate, setPublishingCertificate] = useState(false)
   const [certificateSuccess, setCertificateSuccess] = useState(null)
   const [certificateTab, setCertificateTab] = useState('completed')
+  const [incompletionReports, setIncompletionReports] = useState([])
+  const [reportsError, setReportsError] = useState(false)
+  const [reportStudent, setReportStudent] = useState(null)
+  const [reportComment, setReportComment] = useState('')
+  const [sendingReport, setSendingReport] = useState(false)
+  const [counselorCandidates, setCounselorCandidates] = useState([])
+  const [reportCounselor, setReportCounselor] = useState('')
   const [loading, setLoading] = useState(true)
   const [currentPage, setCurrentPage] = useState(1)
   const itemsPerPage = 10
@@ -3637,10 +3645,20 @@ export function CompletedStudents() {
 
   const loadCompletedStudents = async () => {
     setLoading(true)
+    setReportsError(false)
     try {
+      let reports = []
+      try { reports = await loadCertificateIncompletion(); setIncompletionReports(reports) }
+      catch { setReportsError(true) }
       // FIXED: Remove spaces from URL - correct endpoint is /completed-students/
-      const response = await api.get(`/completed-students/`)
-      let data = response.data.results || response.data || []
+      const response = await api.get('/completed-students/')
+      let data = Array.isArray(response.data) ? response.data : response.data.results || []
+      let nextPage = response.data.next
+      while (nextPage) {
+        const page = await api.get(nextPage)
+        data = data.concat(page.data.results || [])
+        nextPage = page.data.next
+      }
 
       // Fetch attendance and test scores for each student
       const studentsWithData = await Promise.all(
@@ -3660,6 +3678,8 @@ export function CompletedStudents() {
 
           return {
             ...student,
+            incompletion_report: latestCertificateReport(reports, student.id),
+            awaiting_reply: reports.some(report => !isCertificateReportResolved(report) && String(report.completed_student_id) === String(student.id) && !hasCertificateReply(report)),
             attendance_percentage: attendance.attendance_percentage,
             present_count: attendance.present_count,
             total_attendance: attendance.total_attendance,
@@ -3701,7 +3721,7 @@ export function CompletedStudents() {
   const applyFilters = (data, currentFilters, selectedTab = certificateTab) => {
     let filtered = data.filter(student => selectedTab === 'issued'
       ? Boolean(student.certificate_generated_at)
-      : !student.certificate_generated_at
+      : !student.certificate_generated_at && (selectedTab === 'incompletion' ? Boolean(student.incompletion_report) : !student.incompletion_report)
     )
 
     if (currentFilters.branch) {
@@ -3803,11 +3823,16 @@ export function CompletedStudents() {
   }
 
   const openCertificateVerification = student => {
+    if (reportsError || student.awaiting_reply) {
+      toast.error(reportsError ? 'Refresh incompletion reports before generating certificates.' : 'Awaiting counsellor reply.')
+      return
+    }
     setCertificateStudent(student)
     setCertificateChecks({ payments_completed: false, sessions_completed: false, assessments_completed: false })
   }
 
   const publishCertificate = async () => {
+    if (reportsError || certificateStudent?.awaiting_reply) return
     if (!certificateStudent || !Object.values(certificateChecks).every(Boolean)) {
       toast.error('Confirm all verification checks before generating the certificate.')
       return
@@ -3829,14 +3854,49 @@ export function CompletedStudents() {
       // Switch before showing the success confirmation so closing it leaves
       // the admin on the student's new Certificate Issued tab.
       setCertificateTab('issued')
-      applyFilters(updatedStudents, filters, 'issued')
+      const issuedFilters = { branch: '', batch: '', course: '', dateFrom: '', dateTo: '', search: certificateStudent.student_id || '' }
+      setFilters(issuedFilters)
+      applyFilters(updatedStudents, issuedFilters, 'issued')
       setCertificateSuccess(certificateStudent)
       setCertificateStudent(null)
+      setIncompletionReports(previous => previous.map(report => String(report.completed_student_id) === String(certificateStudent.id)
+        ? { ...report, certificate_generated_at: generatedAt, status: 'resolved' } : report))
+      try {
+        setIncompletionReports(await loadCertificateIncompletion())
+        setReportsError(false)
+      } catch {
+        setReportsError(true)
+        toast.error('Certificate generated, but reports could not refresh. Please refresh reports.')
+      }
     } catch (err) {
       toast.error(err.response?.data?.error || 'Failed to generate certificate.')
     } finally {
       setPublishingCertificate(false)
     }
+  }
+
+  const sendIncompletionReport = async event => {
+    event.preventDefault()
+    if (!reportStudent || !reportComment.trim() || sendingReport) return
+    setSendingReport(true)
+    try {
+      const { data: report } = await api.post('/certificate-incompletion/', {
+        completed_student_id: reportStudent.id,
+        comment: reportComment.trim(),
+        ...(reportCounselor ? { counselor_id: Number(reportCounselor) } : {}),
+      })
+      setIncompletionReports(previous => [...previous, report])
+      const updated = students.map(student => student.id === reportStudent.id ? { ...student, incompletion_report: report, awaiting_reply: true } : student)
+      setStudents(updated)
+      setCertificateTab('incompletion')
+      applyFilters(updated, filters, 'incompletion')
+      setReportStudent(null)
+      setCertificateStudent(null)
+      toast.success('Report sent to counsellor')
+    } catch (err) {
+      setCounselorCandidates(err.response?.data?.counselor_candidates || [])
+      toast.error(err.response?.data?.error || err.response?.data?.detail || 'Could not send report. Please try again.')
+    } finally { setSendingReport(false) }
   }
 
 const totalPages = Math.ceil(filteredStudents.length / itemsPerPage)
@@ -3929,7 +3989,7 @@ const totalPages = Math.ceil(filteredStudents.length / itemsPerPage)
       <div
         role="tablist"
         aria-label="Completed student certificate status"
-        style={{ display: 'inline-flex', gap: 4, padding: 4, marginBottom: 16, border: `1px solid ${T.border}`, borderRadius: 8, background: '#f8fafc' }}
+        style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4, padding: 4, marginBottom: 16, border: `1px solid ${T.border}`, borderRadius: 8, background: '#f8fafc' }}
       >
         <button
           type="button"
@@ -3944,7 +4004,7 @@ const totalPages = Math.ceil(filteredStudents.length / itemsPerPage)
             color: certificateTab === 'completed' ? 'white' : T.slate,
           }}
         >
-          Completed Students ({stats.awaitingCertificate})
+          Completed Students ({students.filter(student => !student.certificate_generated_at && !student.incompletion_report).length})
         </button>
         <button
           type="button"
@@ -3961,7 +4021,12 @@ const totalPages = Math.ceil(filteredStudents.length / itemsPerPage)
         >
           <i className="fas fa-certificate" /> Certificate Issued ({stats.certificatesIssued})
         </button>
+        <button type="button" role="tab" aria-selected={certificateTab === 'incompletion'} className="admin-btn admin-btn-sm" onClick={() => handleCertificateTabChange('incompletion')} style={{ border: 'none', background: certificateTab === 'incompletion' ? T.navy : 'transparent', color: certificateTab === 'incompletion' ? 'white' : T.slate }}>
+          <i className="fas fa-exclamation-circle" /> Incompletion ({students.filter(student => !student.certificate_generated_at && student.incompletion_report).length})
+        </button>
       </div>
+      <button className="admin-btn admin-btn-ghost admin-btn-sm" style={{ margin: '0 0 16px 8px' }} onClick={loadCompletedStudents}><i className="fas fa-sync-alt" /> Refresh</button>
+      {reportsError && <p role="alert" style={{ color: '#b42318' }}>Incompletion reports could not be loaded. Refresh before generating certificates.</p>}
 
       {/* Filter Bar */}
       <div className="admin-card" style={{ marginBottom: 20 }}>
@@ -4026,6 +4091,11 @@ const totalPages = Math.ceil(filteredStudents.length / itemsPerPage)
       </div>
 
       {/* Completed Students Table */}
+      {certificateTab === 'incompletion' ? <CertificateIncompletionTable
+        reports={incompletionReports.filter(report => !isCertificateReportResolved(report) && filteredStudents.some(student => String(student.id) === String(report.completed_student_id)))}
+        generationBlocked={reportsError}
+        onGenerate={report => { const student = students.find(row => String(row.id) === String(report.completed_student_id)); if (student) openCertificateVerification(student) }}
+      /> :
       <div className="admin-card">
         <div className="admin-card-header" style={{ background: `linear-gradient(135deg, ${T.sage}, ${T.sage}cc)`, color: 'white' }}>
           <h5 style={{ color: 'white', margin: 0 }}>
@@ -4107,6 +4177,7 @@ const totalPages = Math.ceil(filteredStudents.length / itemsPerPage)
                           </> : <button
                             className="admin-btn admin-btn-primary admin-btn-sm"
                             onClick={() => openCertificateVerification(x)}
+                            disabled={reportsError || x.awaiting_reply}
                             title="Verify and Generate Course Completion Certificate"
                             style={{ padding: '4px 8px', fontSize: '10px' }}
                           >
@@ -4168,10 +4239,10 @@ const totalPages = Math.ceil(filteredStudents.length / itemsPerPage)
             </div>
           </>
         )}
-      </div>
+      </div>}
       <AdminModal
         open={!!certificateStudent}
-        onClose={() => setCertificateStudent(null)}
+        onClose={() => { if (!publishingCertificate) setCertificateStudent(null) }}
         title="Generate Completion Certificate"
         size="sm"
       >
@@ -4190,14 +4261,27 @@ const totalPages = Math.ceil(filteredStudents.length / itemsPerPage)
                 ['assessments_completed', 'Completed all the assessments'],
               ].map(([key, label]) => <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontWeight: 700, fontSize: 13 }}><input type="checkbox" checked={certificateChecks[key]} onChange={event => setCertificateChecks(previous => ({ ...previous, [key]: event.target.checked }))} />{label}</label>)}
             </div>
-            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'flex-end' }}>
               <button className="admin-btn admin-btn-ghost" onClick={() => setCertificateStudent(null)} disabled={publishingCertificate}>Cancel</button>
+              {!Object.values(certificateChecks).every(Boolean) && <button className="admin-btn admin-btn-ghost" disabled={publishingCertificate} onClick={() => { setReportStudent(certificateStudent); setCertificateStudent(null); setReportComment(''); setCounselorCandidates([]); setReportCounselor('') }}><i className="fas fa-exclamation-circle" /> Report</button>}
               <button className="admin-btn admin-btn-primary" onClick={publishCertificate} disabled={publishingCertificate || !Object.values(certificateChecks).every(Boolean)}>
                 <i className={`fas ${publishingCertificate ? 'fa-spinner fa-spin' : 'fa-certificate'}`} /> {publishingCertificate ? 'Generating...' : 'Generate Certificate'}
               </button>
             </div>
           </div>
         )}
+      </AdminModal>
+      <AdminModal open={!!reportStudent} onClose={() => { if (!sendingReport) setReportStudent(null) }} title="Report Certificate Incompletion" size="sm">
+        <form onSubmit={sendIncompletionReport} style={{ padding: 20 }}>
+          <p style={{ fontWeight: 700 }}>{reportStudent?.first_name} {reportStudent?.last_name || ''}</p>
+          <label htmlFor="incompletion-comment">Comments</label>
+          <textarea id="incompletion-comment" className="admin-input" autoFocus required rows={5} value={reportComment} disabled={sendingReport} onChange={event => setReportComment(event.target.value)} style={{ width: '100%', margin: '8px 0 16px', resize: 'vertical' }} />
+          {counselorCandidates.length > 0 && <label>Counsellor<select className="admin-select" required value={reportCounselor} disabled={sendingReport} onChange={event => setReportCounselor(event.target.value)} style={{ width: '100%', margin: '8px 0 16px' }}><option value="">Select counsellor</option>{counselorCandidates.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}</select></label>}
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 10 }}>
+            <button type="button" className="admin-btn admin-btn-ghost" disabled={sendingReport} onClick={() => setReportStudent(null)}>Cancel</button>
+            <button className="admin-btn admin-btn-primary" disabled={sendingReport || !reportComment.trim()}><i className={`fas ${sendingReport ? 'fa-spinner fa-spin' : 'fa-paper-plane'}`} /> {sendingReport ? 'Sending...' : 'Send to Counsellor'}</button>
+          </div>
+        </form>
       </AdminModal>
       <AdminModal open={!!certificateSuccess} onClose={() => setCertificateSuccess(null)} title="Certificate Generated" size="sm">
         {certificateSuccess && <div style={{ padding: 22, textAlign: 'center' }}><i className="fas fa-check-circle" style={{ color: T.sage, fontSize: 40, marginBottom: 12 }} /><h3 style={{ margin: '0 0 8px' }}>Certificate generated successfully</h3><p style={{ margin: 0, color: T.slate, fontSize: 13 }}>{certificateSuccess.first_name} {certificateSuccess.last_name || ''} can now view the certificate in the Student Portal.</p><button className="admin-btn admin-btn-primary" style={{ marginTop: 18 }} onClick={() => setCertificateSuccess(null)}>Done</button></div>}

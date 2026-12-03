@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import RegistrationConsent from '../../components/RegistrationConsent'
 import { useLocation, useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { CheckCircle2, ChevronLeft, ChevronRight, FileCheck2, LogIn, MapPin, Sparkles, UserPlus } from 'lucide-react'
@@ -289,6 +290,8 @@ export function PublicRestrictedPage() {
 const initialForm = { name: '', email: '', mobile: '', qualification: '', area_of_interest: '', branch: '', source: '', pincode: '', location: '', city: '', state: '' }
 
 export function PublicRegistration() {
+  const [consent, setConsent] = useState(false)
+  const [consentKey, setConsentKey] = useState(0)
   const navigate = useNavigate()
   const [form, setForm] = useState(initialForm)
   const [submitting, setSubmitting] = useState(false)
@@ -337,6 +340,7 @@ export function PublicRegistration() {
 
   const submit = async event => {
     event.preventDefault()
+    if (!consent) return toast.error('Please read and accept both the Privacy Policy and Terms & Conditions.')
     const required = ['name', 'email', 'mobile', 'qualification', 'area_of_interest', 'branch', 'source', 'pincode', 'location']
     if (required.some(field => !String(form[field]).trim())) return toast.error('Please complete all registration fields')
 
@@ -344,6 +348,8 @@ export function PublicRegistration() {
     try {
       await api.post('/public-users/register/', {
         ...form,
+        legal_accepted: true,
+        legal_version: '2026-11-27',
         email: form.email.trim().toLowerCase(),
         mobile: form.mobile.replace(/\D/g, ''),
         username: form.email.trim().toLowerCase(),
@@ -352,6 +358,8 @@ export function PublicRegistration() {
       })
       toast.success('Registration completed successfully.')
       setForm(initialForm)
+      setConsent(false)
+      setConsentKey(key => key + 1)
     } catch (error) {
       toast.error(getApiErrorMessage(error, 'Registration failed. Please try again.'))
     } finally {
@@ -381,7 +389,8 @@ export function PublicRegistration() {
               {locationHint && <p className="public-location-hint">{findingLocation ? 'Finding area...' : locationHint}</p>}
             </div>
           </div>
-          <div className="public-form-foot"><p><strong>Login details:</strong> Email ID is your username and mobile number is your password.</p><button className="public-button" type="submit" disabled={submitting}>{submitting ? 'Submitting...' : <><UserPlus size={17} /> Register Now</>}</button></div>
+          <RegistrationConsent key={consentKey} onChange={setConsent} />
+          <div className="public-form-foot"><p><strong>Login details:</strong> Email ID is your username and mobile number is your password.</p><button className="public-button" type="submit" disabled={submitting || !consent}>{submitting ? 'Submitting...' : <><UserPlus size={17} /> Register Now</>}</button></div>
         </form>
       </main>
     </div>
