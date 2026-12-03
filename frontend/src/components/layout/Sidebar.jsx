@@ -216,6 +216,7 @@ function CounselorNav() {
       </NavGroup>
       {/* ADD THIS - Completed Students Menu Item */}
       <NavItem to="/counselor/completed-students" icon="fa-graduation-cap" label="Completed Students" />
+      <NavItem to="/counselor/incompletion" icon="fa-exclamation-circle" label="Incompletion" />
 
     </>
   )
@@ -226,6 +227,7 @@ function EmployeeNav({ alerts = {}, onSeen = () => {} }) {
   return (
     <>
       <NavItem to="/employee" icon="fa-home" label="Dashboard" />
+      <NavItem to="/employee/profile" icon="fa-user-circle" label="Profile" />
       <SectionLabel label="My Activities" />
       <NavGroup icon="fa-user-graduate" label="My Students" dot={alerts.my_students}>
         <SubLink to="/employee/students" label="View Students" onOpen={() => onSeen('my_students')} />

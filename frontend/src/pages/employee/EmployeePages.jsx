@@ -47,6 +47,7 @@ function StaffAssessmentTabs({ type, active }) {
       ]
 
   return (
+    <>
     <div
       aria-label={`${isTest ? 'Technical tests' : 'Quizzes'} sections`}
       style={{ display: 'inline-flex', gap: 4, padding: 4, border: `1px solid ${T.border}`, borderRadius: 9, background: '#fff', marginBottom: 18 }}
@@ -63,6 +64,13 @@ function StaffAssessmentTabs({ type, active }) {
         </button>
       ))}
     </div>
+    <p role="note" style={{ display: 'flex', alignItems: 'center', gap: 9, margin: '-6px 0 18px', color: T.slate, fontSize: 13, lineHeight: 1.5 }}>
+      <i className="fas fa-info-circle" aria-hidden="true" />
+      {isTest
+        ? 'Each student must be assigned at least seven technical tests during their course.'
+        : 'Each student must be assigned at least seven quizzes during their course.'}
+    </p>
+    </>
   )
 }
 
@@ -5266,7 +5274,7 @@ export function ViewTests() {
     const id = String(batchId)
     setAssignmentSchedules(prev => prev[id] ? prev : {
       ...prev,
-      [id]: { test_date: '', duration_minutes: selectedTest?.duration_minutes || 30 },
+      [id]: { test_date: toLocalDateInputValue(new Date()), duration_minutes: selectedTest?.duration_minutes || 30 },
     })
     setSelectedBatchIds(prev => (
       prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
@@ -5299,6 +5307,10 @@ export function ViewTests() {
     }
     if (selectedBatchIds.some(id => !assignmentSchedules[id]?.test_date || !(Number(assignmentSchedules[id]?.duration_minutes) > 0))) {
       toast.error('Choose a date and duration for every selected batch')
+      return
+    }
+    if (selectedBatchIds.some(id => assignmentSchedules[id].test_date < toLocalDateInputValue(new Date()))) {
+      toast.error('Choose today or a future date. Past-dated tests are already expired.')
       return
     }
     try {
@@ -5482,9 +5494,9 @@ export function ViewTests() {
                     <span style={{ color: T.slate, fontSize: 12 }}>{batch.course_name_display || batch.course_name || ''}</span>
                   </label>
                   {isSelected && hoveredAssignmentBatchId === batchId && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10, padding: '10px 0 2px 28px' }}>
-                    <div><label className="employee-hint">Date</label><input type="date" className="employee-input" value={schedule.test_date || ''} onChange={e => setAssignmentSchedules(prev => ({ ...prev, [batchId]: { ...schedule, test_date: e.target.value } }))} /></div>
+                    <div><label className="employee-hint">Date</label><input type="date" min={toLocalDateInputValue(new Date())} className="employee-input" value={schedule.test_date || ''} onChange={e => setAssignmentSchedules(prev => ({ ...prev, [batchId]: { ...schedule, test_date: e.target.value } }))} /></div>
                     <label className="employee-hint">Duration (minutes)<input type="number" min="1" max="2880" className="employee-input" value={schedule.duration_minutes ?? ''} onChange={e => setAssignmentSchedules(prev => ({ ...prev, [batchId]: { ...schedule, duration_minutes: e.target.value } }))} /></label>
-                    <small className="employee-hint" style={{gridColumn:'1 / -1'}}>This test expires two days after the assigned date begins. The timer starts when the student opens the test.</small>
+                    <small className="employee-hint" style={{gridColumn:'1 / -1'}}>This test expires two days after the selected date begins. The timer starts when the student opens the test.</small>
                   </div>}
                 </div>
               })}

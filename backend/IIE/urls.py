@@ -6,6 +6,7 @@ from IIE import settings
 from rest_framework_simplejwt.views import TokenRefreshView
 from connect import api_views as v
 from connect import daily_activity
+from connect import incompletion_views
 from connect.api_views import add_fee_payment, admin_fee_payment_requests, create_fee_bill_link, create_fee_payment_request, forgot_password, generate_bill, process_fee_payment_request, reset_password, student_fee_details,admin_fee_list
 
 from connect.api_views import (
@@ -23,6 +24,8 @@ from connect.api_views import (
 )
 
 urlpatterns = [
+    path('api/certificate-incompletion/', incompletion_views.certificate_incompletion),
+    path('api/certificate-incompletion/<int:pk>/reply/', incompletion_views.reply_certificate_incompletion),
     path('admin/', admin.site.urls),
 
     # â”€â”€ AUTH â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
