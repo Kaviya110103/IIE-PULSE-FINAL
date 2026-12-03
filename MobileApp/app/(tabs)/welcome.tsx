@@ -69,6 +69,8 @@ type BirthdayWish = {
   date?: string;
 };
 
+type CertificateNotice = { id: number; course_name: string };
+
 const sideNavItems: Array<{
   key: string;
   label: string;
@@ -85,6 +87,8 @@ const sideNavItems: Array<{
   { key: "calendar", label: "Calendar", icon: "calendar-outline", module: "calendar" },
   { key: "announcement", label: "Announcements", icon: "megaphone-outline", module: "announcement", privateOnly: true },
   { key: "materials", label: "Materials", icon: "book-outline", route: "/(tabs)/materials", privateOnly: true },
+  { key: "reports", label: "Reports", icon: "document-text-outline", route: "/course-documents?mode=reports", privateOnly: true },
+  { key: "certificates", label: "Certificates", icon: "ribbon-outline", route: "/course-documents?mode=certificates", privateOnly: true },
   { key: "fee-status", label: "Fee Status", icon: "cash-outline", route: "/feestatus", privateOnly: true },
   { key: "support", label: "Support", icon: "help-buoy-outline", route: "/support", privateOnly: true },
   { key: "gallery", label: "Gallery", icon: "image-outline", module: "gallery" },
@@ -323,6 +327,9 @@ export default function WelcomeScreen() {
   const [isPrivateUser, setIsPrivateUser] = useState(false);
   const [loginRating, setLoginRating] = useState<WeeklyLoginRating | null>(null);
   const [birthdayWish, setBirthdayWish] = useState<BirthdayWish | null>(null);
+  const [isJoiningDay, setIsJoiningDay] = useState(false);
+  const [studentFirstName, setStudentFirstName] = useState("Student");
+  const [issuedCertificate, setIssuedCertificate] = useState<CertificateNotice | null>(null);
   const [drawerProfilePhoto, setDrawerProfilePhoto] = useState("");
   const drawerSwipeResponder = useMemo(
     () =>
@@ -497,29 +504,35 @@ export default function WelcomeScreen() {
     if (!token) {
       setLoginRating(null);
       setBirthdayWish(null);
+      setIsJoiningDay(false);
+      setIssuedCertificate(null);
       setDrawerProfilePhoto("");
       return;
     }
 
     try {
-      const [ratingResponse, dashboardResponse, profileResponse] = await Promise.all([
+      const [ratingResponse, dashboardResponse, profileResponse, certificateResponse] = await Promise.allSettled([
         api.get("/student/login-rating/"),
         api.get("/dashboard/student/"),
         api.get("/students/me/"),
+        api.get("/student/certificates/"),
       ]);
-      setLoginRating(ratingResponse.data?.current_week || null);
-      setBirthdayWish(dashboardResponse.data?.birthday_wish || null);
-      setDrawerProfilePhoto(profileResponse.data?.photo ? resolveMediaUrl(profileResponse.data.photo, String(api.defaults.baseURL || "")) : "");
+      setLoginRating(ratingResponse.status === "fulfilled" ? ratingResponse.value.data?.current_week || null : null);
+      if (dashboardResponse.status === "fulfilled") {
+        setBirthdayWish(dashboardResponse.value.data?.birthday_wish || null);
+        setIsJoiningDay(Boolean(dashboardResponse.value.data?.is_joining_day));
+        setStudentFirstName(dashboardResponse.value.data?.student?.first_name || "Student");
+      }
+      if (profileResponse.status === "fulfilled") {
+        const photo = profileResponse.value.data?.photo;
+        setDrawerProfilePhoto(photo ? resolveMediaUrl(photo, String(api.defaults.baseURL || "")) : "");
+      }
+      if (certificateResponse.status === "fulfilled") {
+        const certificates: CertificateNotice[] = certificateResponse.value.data?.results || [];
+        setIssuedCertificate(certificates[0] || null);
+      }
     } catch {
-      setLoginRating({
-        week_start: "",
-        week_end: "",
-        stars: 0,
-        max_stars: 5,
-        days: [],
-      });
-      setBirthdayWish(null);
-      setDrawerProfilePhoto("");
+      // Keep the last dashboard state when a transient request fails.
     }
   };
 
@@ -727,6 +740,9 @@ export default function WelcomeScreen() {
             openEventDetail={openEventDetail}
             calendarEvents={calendarEvents}
             birthdayWish={birthdayWish}
+            isJoiningDay={isJoiningDay}
+            studentFirstName={studentFirstName}
+            issuedCertificate={issuedCertificate}
           />
         ) : activeModule === "gallery" ? (
           <GalleryModule loading={loading} gallery={gallery} vlogs={vlogs} />
@@ -823,6 +839,9 @@ function HomeContent({
   openEventDetail,
   calendarEvents,
   birthdayWish,
+  isJoiningDay,
+  studentFirstName,
+  issuedCertificate,
 }: {
   news: NewsItem[];
   newsError: string;
@@ -833,7 +852,11 @@ function HomeContent({
   openEventDetail: (event: CalendarEvent) => void;
   calendarEvents: CalendarEvent[];
   birthdayWish: BirthdayWish | null;
+  isJoiningDay: boolean;
+  studentFirstName: string;
+  issuedCertificate: CertificateNotice | null;
 }) {
+  const router = useRouter();
   const colorScheme = useColorScheme();
   const isDarkTheme = colorScheme === "dark";
   const headline = news[activeNewsIndex] || news[0];
@@ -846,7 +869,13 @@ function HomeContent({
   const [showAllCourses, setShowAllCourses] = useState(false);
   const courseReveal = useRef(new Animated.Value(0)).current;
   const heroSlideAnim = useRef(new Animated.Value(1)).current;
+  const certificateEntrance = useRef(new Animated.Value(0)).current;
   const [heroSlideIndex, setHeroSlideIndex] = useState(0);
+  useEffect(() => {
+    if (!issuedCertificate) return;
+    certificateEntrance.setValue(0);
+    Animated.timing(certificateEntrance, { toValue: 1, duration: 650, easing: Easing.out(Easing.back(1.2)), useNativeDriver: true }).start();
+  }, [issuedCertificate?.id]);
   const visibleCourses = showAllCourses ? courseItems : courseItems.slice(0, 4);
   const activeHeroSlide = prideSlides[heroSlideIndex] || prideSlides[0];
   const heroSlideMotion = {
@@ -907,7 +936,30 @@ function HomeContent({
 
   return (
     <>
-      {birthdayWish?.is_birthday ? (
+      {issuedCertificate ? (
+        <Animated.View style={[styles.hero, styles.milestoneHero, { opacity: certificateEntrance, transform: [{ scale: certificateEntrance.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) }] }]}>
+          <View style={styles.milestoneKicker}><Ionicons name="ribbon-outline" size={15} color="#86EFAC" /><ThemedText style={styles.milestoneKickerText}>CERTIFICATE ISSUED</ThemedText></View>
+          <Ionicons name="ribbon" size={42} color="#86EFAC" style={styles.milestoneIcon} />
+          <ThemedText style={styles.milestoneTitle}>Congratulations, {studentFirstName}!</ThemedText>
+          <ThemedText style={styles.milestoneCopy}>Your {issuedCertificate.course_name} certificate is ready. We wish you every success in your career ahead.</ThemedText>
+          <Pressable style={styles.milestoneButton} onPress={() => router.push("/course-documents?mode=certificates" as any)} accessibilityRole="button">
+            <ThemedText style={styles.milestoneButtonText}>View certificate</ThemedText>
+            <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
+          </Pressable>
+        </Animated.View>
+      ) : isJoiningDay ? (
+        <View style={[styles.hero, styles.milestoneHero]}>
+          <View style={styles.milestoneKicker}><Ionicons name="school-outline" size={15} color="#86EFAC" /><ThemedText style={styles.milestoneKickerText}>YOUR FIRST DAY</ThemedText></View>
+          <ThemedText style={styles.milestoneTitle}>Welcome to IIE, {studentFirstName}!</ThemedText>
+          <ThemedText style={styles.milestoneCopy}>We are delighted to have you with us. Please keep these course completion requirements in mind:</ThemedText>
+          <View style={styles.milestoneRules}>
+            <ThemedText style={styles.milestoneRule}>Maintain at least 90% attendance.</ThemedText>
+            <ThemedText style={styles.milestoneRule}>Complete at least seven tests and seven quizzes, meeting the required passing score for each.</ThemedText>
+            <ThemedText style={styles.milestoneRule}>Pay your course fees in full by the applicable due dates.</ThemedText>
+            <ThemedText style={styles.milestoneRule}>Confirm every session after your trainer marks it complete.</ThemedText>
+          </View>
+        </View>
+      ) : birthdayWish?.is_birthday ? (
         <WelcomeBirthdayHero studentName={birthdayWish.student_name || "Student"} />
       ) : (
       <View style={[styles.hero, isDarkTheme && styles.heroDark]}>
@@ -2969,6 +3021,22 @@ const styles = StyleSheet.create({
     backgroundColor: "#1F1335",
     borderColor: "#3B2461",
   },
+  milestoneHero: {
+    height: "auto",
+    minHeight: 248,
+    padding: 22,
+    borderColor: "#375D56",
+    backgroundColor: "#162E32",
+  },
+  milestoneKicker: { flexDirection: "row", alignItems: "center", gap: 7, marginBottom: 12 },
+  milestoneKickerText: { color: "#86EFAC", fontSize: 11, fontWeight: "800" },
+  milestoneIcon: { position: "absolute", right: 22, top: 20, opacity: 0.8 },
+  milestoneTitle: { color: "#FFFFFF", fontSize: 27, lineHeight: 32, fontWeight: "900", maxWidth: "88%" },
+  milestoneCopy: { color: "#D8E9E5", fontSize: 14, lineHeight: 21, marginTop: 12 },
+  milestoneRules: { marginTop: 14, gap: 8 },
+  milestoneRule: { color: "#FFFFFF", fontSize: 13, lineHeight: 19, paddingLeft: 12, borderLeftWidth: 2, borderLeftColor: "#86EFAC" },
+  milestoneButton: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 12, marginTop: 20, paddingHorizontal: 15, paddingVertical: 11, borderRadius: 6, backgroundColor: "#227B67" },
+  milestoneButtonText: { color: "#FFFFFF", fontSize: 14, fontWeight: "800" },
   welcomeBirthdayHero: {
     height: 248,
     position: "relative",

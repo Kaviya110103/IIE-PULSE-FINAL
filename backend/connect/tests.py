@@ -9,9 +9,29 @@ from django.contrib.auth.models import User
 from django.contrib.auth.hashers import check_password, make_password
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
+
+from .daily_activity import parse_questions
+
+
+class DailyActivityCsvParsingTests(SimpleTestCase):
+    def test_accepts_option_value_as_correct_answer(self):
+        upload = SimpleUploadedFile(
+            'book1.csv',
+            b'Questions,Option A,Option B,Option C,Option D,Correct Answer,Explaination\n'
+            b'What is this?,1,2,3,4,1,IIE\n',
+        )
+        self.assertEqual(parse_questions(upload)[0]['correct'], 0)
+
+    def test_accepts_answer_letter(self):
+        upload = SimpleUploadedFile(
+            'template.csv',
+            b'Questions,Option A,Option B,Option C,Option D,Correct Answer,Explaination\n'
+            b'What is 2 plus 3?,4,5,6,7,B,2 plus 3 equals 5.\n',
+        )
+        self.assertEqual(parse_questions(upload)[0]['correct'], 1)
 
 from .models import (
     Batches,
@@ -1539,13 +1559,18 @@ class ParallelCourseWorkflowTests(TransactionTestCase):
     def test_two_day_assessment_clocks(self):
         from connect.models import AssessmentClock
         yesterday = timezone.localdate() - timedelta(days=1)
+        today = timezone.localdate()
         test = QuizTest.objects.create(title='Timed test', test_type='technical', created_by=self.trainer_one)
         quiz = Quiz.objects.create(title='Timed quiz', quiz_scope='staff_batch', created_by=self.trainer_one)
         QuizQuestion.objects.create(quiz=quiz, question_number=1, question_text='Choose A', option_a='A', option_b='B', correct_answer='A')
         self.client.force_authenticate(user=self.trainer_one_user)
-        payload = {'batch_ids':[self.batch_one.pk], 'batch_schedules':{str(self.batch_one.pk):{'test_date':yesterday.isoformat(),'duration_minutes':25}}}
+        payload = {'batch_ids':[self.batch_one.pk], 'batch_schedules':{str(self.batch_one.pk):{'test_date':today.isoformat(),'duration_minutes':25}}}
         self.assertEqual(self.client.post('/api/assigned-tests/', {**payload,'test':test.pk}, format='json').status_code, 200)
         self.assertEqual(self.client.post(f'/api/quiz/{quiz.pk}/assign/', payload, format='json').status_code, 200)
+        AssignedTest.objects.filter(test=test).update(test_date=yesterday)
+        quiz.refresh_from_db()
+        quiz.batch_schedules[str(self.batch_one.pk)]['test_date'] = yesterday.isoformat()
+        quiz.save(update_fields=['batch_schedules'])
         self.client.force_authenticate(user=self.student_user)
         for kind, item, submit in [('test', test, f'/api/tests/{test.pk}/take/'), ('quiz', quiz, f'/api/quiz/{quiz.pk}/take/')]:
             url = f'/api/assessments/{kind}/{item.pk}/start/'

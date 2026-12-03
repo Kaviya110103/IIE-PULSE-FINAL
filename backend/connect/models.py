@@ -53,6 +53,7 @@ class Employee ( models.Model ) :
     mobile_no = models.BigIntegerField ( )
     date_of_birth = models.DateField ( )
     photo = models.ImageField ( upload_to = 'employee_photos/' , blank = True , null = True )
+    signature = models.ImageField(upload_to='employee_signatures/', blank=True, null=True)
     id_proof = models.FileField ( upload_to = 'employee_ids/' , blank = True , null = True )
     designation = models.CharField ( max_length = 50 , choices = DESIGNATION_CHOICES )
     branch = models.CharField ( max_length = 50 , choices = BRANCH_CHOICES )
@@ -141,6 +142,10 @@ class BatchTrainerAssignment ( models.Model ) :
         
         
 class Students ( models.Model ) :
+    enrollment_counselor = models.ForeignKey(
+        'Employee', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='enrolled_students',
+    )
     STUDENT_MODE_CHOICES = [
         ('online', 'Online'),
         ('classroom', 'Classroom'),
@@ -418,6 +423,9 @@ class StudentLoginRatingEvent ( models.Model ) :
 
 
 class PublicUser(models.Model):
+    enrolled_student = models.OneToOneField('Students', null=True, blank=True, on_delete=models.SET_NULL, related_name='public_registration')
+    legal_accepted_at = models.DateTimeField(null=True, blank=True)
+    legal_version = models.CharField(max_length=30, blank=True, default='')
     BRANCH_CHOICES = [
         ('100ft', '100FT'),
         ('hopes', 'Hopes'),
@@ -1688,6 +1696,19 @@ class CompletedStudent(models.Model):
             delta = self.completion_date.date() - self.batch_start_date
             return delta.days
         return 0
+
+
+class CertificateIncompletion(models.Model):
+    completed_student = models.ForeignKey(CompletedStudent, on_delete=models.CASCADE, related_name='incompletion_reports')
+    counselor = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name='certificate_incompletion_reports')
+    reported_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True)
+    comment = models.TextField()
+    reply = models.TextField(blank=True, default='')
+    reported_at = models.DateTimeField(auto_now_add=True)
+    replied_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-reported_at', '-id']
 
 
 class ReassignedStudentRecord(models.Model):

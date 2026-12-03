@@ -1,6 +1,7 @@
 import { ThemedText } from "@/components/themed-text";
 import { ThemedView } from "@/components/themed-view";
 import { registerGuest } from "@/services/api";
+import RegistrationConsent from "@/components/RegistrationConsent";
 import { Ionicons } from "@expo/vector-icons";
 import { Picker } from "@react-native-picker/picker";
 import type { ReactNode } from "react";
@@ -47,6 +48,8 @@ const initialForm: RegisterForm = {
 };
 
 export default function RegisterScreen() {
+  const [consent, setConsent] = useState(false);
+  const [consentKey, setConsentKey] = useState(0);
   const [form, setForm] = useState(initialForm);
   const [errorMsg, setErrorMsg] = useState("");
   const [locationHint, setLocationHint] = useState("");
@@ -120,6 +123,7 @@ export default function RegisterScreen() {
   }, [form.pincode]);
 
   const handleSubmit = async () => {
+    if (!consent) { setErrorMsg("Please read and accept both the Privacy Policy and Terms & Conditions."); return; }
     setErrorMsg("");
 
     const cleaned = {
@@ -169,6 +173,8 @@ export default function RegisterScreen() {
     setLoading(true);
 
     const result = await registerGuest({
+      legal_accepted: true,
+      legal_version: "2026-11-27",
       name: cleaned.name,
       email: cleaned.email,
       mobile: cleaned.mobile,
@@ -192,6 +198,8 @@ export default function RegisterScreen() {
     }
 
     setForm(initialForm);
+    setConsent(false);
+    setConsentKey(key => key + 1);
     Alert.alert(
       "Registration successful",
       "Use your Email ID as username and Mobile Number as password when you login."
@@ -330,6 +338,7 @@ export default function RegisterScreen() {
               </ThemedText>
             </View>
 
+            <RegistrationConsent key={consentKey} onChange={setConsent} />
             {errorMsg ? (
               <ThemedText style={styles.errorText}>{errorMsg}</ThemedText>
             ) : null}
@@ -337,7 +346,7 @@ export default function RegisterScreen() {
             <Pressable
               onPress={handleSubmit}
               style={styles.submitButton}
-              disabled={loading}
+              disabled={loading || !consent}
             >
               <Ionicons name="checkmark-circle-outline" size={19} color="#fff" />
               <ThemedText style={styles.buttonText}>

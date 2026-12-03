@@ -44,6 +44,8 @@ from django.contrib.auth.decorators import login_required
 from datetime import datetime, timedelta
 import PyPDF2
 from django.db import transaction  # Add this at the top of your views.py
+from django.core import signing
+from django.utils.crypto import salted_hmac
 from django.core.cache import cache
 from django.conf import settings
 from django.core.files.base import ContentFile
@@ -995,7 +997,7 @@ class LoginView(APIView):
                 Q(email__iexact=username) |
                 Q(user__username__iexact=username)
             ).select_related('user').first()
-            if student:
+            if student and student.user:
                 username = student.user.username
 
         user = authenticate(username=username, password=password)
@@ -1576,6 +1578,7 @@ class StudentDashboardView(APIView):
 
         return Response({
             'student': StudentSerializer(student).data,
+            'is_joining_day': timezone.localdate(student.created_at) == timezone.localdate(),
             'birthday_wish': build_student_birthday_wish(student),
             'attendance_percentage': round((present_att / total_att * 100) if total_att else 0, 1),
             'total_classes': total_att,
@@ -2215,6 +2218,9 @@ class EmployeeCreateView(APIView):
         address = data.get('address', '').strip()
         photo = request.FILES.get('photo')
         id_proof = request.FILES.get('id_proof')
+        signature = request.FILES.get('signature')
+        if signature and (not str(signature.content_type).startswith('image/') or signature.size > 2 * 1024 * 1024):
+            return Response({'error': 'Signature must be an image under 2 MB.'}, status=400)
 
         if not all([employee_name, email, mobile_no, role, branch, date_of_birth]):
             return Response({'error': 'Please fill in all required fields.'}, status=400)
@@ -2256,6 +2262,7 @@ class EmployeeCreateView(APIView):
                 address=address,
                 photo=photo if photo else None,
                 id_proof=id_proof if id_proof else None,
+                signature=signature if signature else None,
             )
 
             # -- Send welcome email with login credentials (async) -------------
@@ -2344,6 +2351,7 @@ class EmployeeDetailView(generics.RetrieveUpdateDestroyAPIView):
 
 class EmployeeProfileView(APIView):
     permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get(self, request):
         try:
@@ -2351,6 +2359,23 @@ class EmployeeProfileView(APIView):
             return Response(EmployeeSerializer(emp).data)
         except Employee.DoesNotExist:
             return Response({'error': 'Not found'}, status=404)
+
+    def patch(self, request):
+        employee = Employee.objects.filter(user=request.user).first()
+        if not employee:
+            return Response({'error': 'Not found'}, status=404)
+        allowed = ('first_name', 'last_name', 'mobile_no', 'date_of_birth', 'address', 'gender', 'photo', 'signature')
+        signature = request.FILES.get('signature')
+        if signature and (not str(signature.content_type).startswith('image/') or signature.size > 2 * 1024 * 1024):
+            return Response({'error': 'Signature must be an image under 2 MB.'}, status=400)
+        data = {key: request.data[key] for key in allowed if key in request.data}
+        serializer = EmployeeSerializer(employee, data=data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        employee.user.first_name = employee.first_name
+        employee.user.last_name = employee.last_name or ''
+        employee.user.save(update_fields=['first_name', 'last_name'])
+        return Response(serializer.data)
 
 
 # -- BATCHES ------------------------------------------------------------------
@@ -3401,6 +3426,7 @@ class StudentCreateView(APIView):
     permission_classes = [IsAuthenticated]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
+    @transaction.atomic
     def post(self, request):
         data = request.data
         student_id_input = data.get('student_id', '').strip()
@@ -3434,6 +3460,23 @@ class StudentCreateView(APIView):
         if employee and employee.designation.lower() == 'counselor':
             if branch.lower() != employee.branch.lower():
                 return Response({'error': f'You can only add students to your own branch ({employee.branch})!'}, status=403)
+
+        if not (request.user.is_staff or request.user.is_superuser or
+                (employee and employee.designation.lower() == 'counselor')):
+            return Response({'error': 'Counselor or admin access required.'}, status=403)
+        public_registration = None
+        if data.get('public_user_id'):
+            try:
+                registration_id = int(data['public_user_id'])
+            except (TypeError, ValueError):
+                return Response({'error': 'Invalid public registration ID.'}, status=400)
+            public_registration = PublicUser.objects.select_for_update().filter(pk=registration_id).first()
+            if not public_registration:
+                return Response({'error': 'Public registration not found.'}, status=404)
+            if public_registration.enrolled_student_id:
+                return Response({'error': 'Public registration is already enrolled.'}, status=409)
+            if str(public_registration.branch).lower() != branch.lower():
+                return Response({'error': 'Public registration must belong to the enrollment branch.'}, status=403)
 
         if not student_id_input and branch:
             student_id_input = generate_student_id(branch)
@@ -3472,6 +3515,7 @@ class StudentCreateView(APIView):
             )
             student = Students.objects.create(
                 user=user,
+                enrollment_counselor=employee if employee and employee.designation.lower() == 'counselor' else None,
                 student_id=student_id_input,
                 email=email,
                 first_name=first_name,
@@ -3488,6 +3532,9 @@ class StudentCreateView(APIView):
                 photo=photo if photo else None,
             )
             _sync_student_course_enrollments(student, course_ids, request.user, fee_overrides=course_fee_overrides)
+            if public_registration:
+                public_registration.enrolled_student = student
+                public_registration.save(update_fields=['enrolled_student', 'updated_at'])
 
             # -- Send welcome email with login credentials (async) -------------
             email_status = 'not_sent'
@@ -3548,9 +3595,7 @@ Indra Institute of Education
             }, status=201)
 
         except Exception as e:
-            if 'user' in locals():
-                user.delete()
-
+            transaction.set_rollback(True)
             return Response({'error': str(e)}, status=400)
 
 
@@ -5852,6 +5897,8 @@ class AssignedTestListView(generics.ListCreateAPIView):
                     parsed_schedules[batch.id] = dict(test_date=datetime.strptime(raw_date, '%Y-%m-%d').date(), duration_minutes=_duration(schedule['duration_minutes']), start_time=None, end_time=None)
                 except (TypeError, ValueError):
                     return Response({'error': 'Choose a date and duration of 1 to 2880 minutes for each batch.'}, status=400)
+                if parsed_schedules[batch.id]['test_date'] < timezone.localdate():
+                    return Response({'error': 'Choose today or a future test date. Past-dated tests have already expired.'}, status=400)
                 continue
             raw_start = str(schedule.get('start_time') or default_start).strip()
             raw_end = str(schedule.get('end_time') or default_end).strip()
@@ -7038,16 +7085,7 @@ def close_public_user_activity(public_user):
 
 
 def public_user_student_match(user):
-    email = (user.email or '').strip()
-    mobile = normalize_indian_mobile(user.mobile)
-    lookup = Q()
-    if email:
-        lookup |= Q(email__iexact=email)
-    if mobile:
-        lookup |= Q(mobile_no__icontains=display_mobile(mobile)) | Q(mobile_no__icontains=mobile)
-    if not lookup:
-        return None
-    return Students.objects.select_related('assigned_batch', 'assigned_staff').filter(lookup).order_by('-id').first()
+    return user.enrolled_student
 
 
 def serialize_public_user(user):
@@ -7108,6 +7146,8 @@ def can_view_public_users(user):
 @api_view(['POST'])
 @permission_classes([AllowAny])
 def public_user_register(request):
+    if request.data.get('legal_accepted') is not True or request.data.get('legal_version') != '2026-11-27':
+        return Response({'error': 'Please accept the Privacy Policy and Terms & Conditions.'}, status=400)
     email = str(request.data.get('email', '')).strip().lower()
     mobile = str(request.data.get('mobile', '')).strip()
     # New public registrations use email and mobile as their sign-in credentials.
@@ -7134,6 +7174,8 @@ def public_user_register(request):
         return Response({'error': 'Username or email already registered.'}, status=400)
 
     public_user = PublicUser.objects.create(
+        legal_accepted_at=timezone.now(),
+        legal_version='2026-11-27',
         name=str(request.data.get('name', '')).strip() or username,
         email=email,
         mobile=mobile,
@@ -7160,13 +7202,37 @@ def public_user_login(request):
         Q(username__iexact=login_id) | Q(email__iexact=login_id)
     ).first()
 
-    if not public_user or not check_password(password, public_user.password):
+    session_token = request.data.get('public_session')
+    session_valid = False
+    if public_user and session_token:
+        try:
+            proof = signing.loads(session_token, salt='public-session', max_age=30 * 86400)
+            session_valid = proof == {'id': public_user.pk, 'credential': salted_hmac('public-session', public_user.password).hexdigest()}
+        except signing.BadSignature:
+            pass
+    if not public_user or not (session_valid or (password and check_password(password, public_user.password))):
         return Response({'error': 'Invalid username/email or password.'}, status=401)
 
-    close_public_user_activity(public_user)
+    student = public_user_student_match(public_user)
+    if student:
+        if not student.user or not student.user.is_active:
+            return Response({'error': 'Student account is inactive. Please contact support.'}, status=403)
+        device_id = _request_device_id(request)
+        conflict = single_device_login_conflict_response(student.user, device_id)
+        if conflict is not None:
+            return conflict
+        close_public_user_activity(public_user)
+        return Response({'success': True, 'data': build_student_login_payload(student.user, student, device_id)})
+
     now = timezone.now()
-    PublicUserActivity.objects.create(public_user=public_user, login_time=now, last_seen=now)
-    return Response({'success': True, 'data': serialize_public_user(public_user)})
+    if session_valid:
+        PublicUserActivity.objects.filter(public_user=public_user, logout_time__isnull=True).update(last_seen=now)
+    else:
+        close_public_user_activity(public_user)
+        PublicUserActivity.objects.create(public_user=public_user, login_time=now, last_seen=now)
+    payload = serialize_public_user(public_user)
+    payload['public_session'] = signing.dumps({'id': public_user.pk, 'credential': salted_hmac('public-session', public_user.password).hexdigest()}, salt='public-session')
+    return Response({'success': True, 'data': payload})
 
 
 @api_view(['POST'])
@@ -14505,7 +14571,26 @@ def download_student_completion_report(request):
     completed_student = reports.first()
     if not completed_student:
         return Response({'error': 'No completion report is available yet.'}, status=404)
-    return _completion_report_pdf_response(completed_student)
+    response = _completion_report_pdf_response(completed_student)
+    return _mobile_pdf_preview(response) if request.query_params.get('preview') == '1' else response
+
+
+def _mobile_pdf_preview(response):
+    """Render authorized PDF responses as images for Expo Go's in-app viewer."""
+    if response.status_code != 200 or response.get('Content-Type') != 'application/pdf':
+        return response
+    import fitz
+
+    with fitz.open(stream=response.content, filetype='pdf') as document:
+        pages = []
+        for page in document:
+            image = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+            pages.append({
+                'image': 'data:image/png;base64,' + base64.b64encode(image.tobytes('png')).decode('ascii'),
+                'width': image.width,
+                'height': image.height,
+            })
+    return Response({'pages': pages})
 
 def _completion_report_pdf_response(s):
     """Generate the printable completion report for an already authorised record."""
@@ -14808,6 +14893,7 @@ def _completion_certificate_response(request, completed_student):
     """Render an already-authorized completed student's certificate PDF."""
     try:
         from PyPDF2 import PdfReader, PdfWriter
+        import fitz
         from reportlab.lib import colors
         from reportlab.lib.utils import ImageReader
         from reportlab.graphics import renderPDF
@@ -14819,12 +14905,8 @@ def _completion_certificate_response(request, completed_student):
         return Response({'error': str(exc)}, status=500)
 
     batch = _completed_report_batch(completed_student)
-    end_date = (
-        (batch.end_date if batch else None) or
-        completed_student.batch_end_date or
-        (completed_student.completion_date.date() if completed_student.completion_date else None)
-    )
-    start_date = (batch.start_date if batch else None) or completed_student.batch_start_date or end_date
+    end_date = (batch.end_date if batch else None) or completed_student.batch_end_date
+    start_date = (batch.start_date if batch else None) or completed_student.batch_start_date
     if not end_date or not start_date:
         return Response({'error': 'The completed batch dates are unavailable for this certificate.'}, status=400)
 
@@ -14866,6 +14948,9 @@ def _completion_certificate_response(request, completed_student):
     if not mentor_name and batch and batch.faculty:
         mentor_name = f'{batch.faculty.first_name} {batch.faculty.last_name or ""}'.strip()
     mentor_name = ' '.join(part.capitalize() for part in mentor_name.split())
+    certificate_mentor = completed_student.graduated_from_trainer or (batch.faculty if batch else None)
+    if certificate_mentor:
+        mentor_name = ' '.join(part.capitalize() for part in f'{certificate_mentor.first_name} {certificate_mentor.last_name or ""}'.split())
     issued_date = end_date + timedelta(days=10)
     original_student_key = str(completed_student.original_student_id or '').strip()
     original_student_query = (
@@ -14886,9 +14971,19 @@ def _completion_certificate_response(request, completed_student):
         template_page = base_pdf.pages[0]
         page_width = float(template_page.mediabox.width)
         page_height = float(template_page.mediabox.height)
+        with fitz.open(stream=template_path.read_bytes(), filetype='pdf') as artwork:
+            background = artwork[0].get_pixmap(alpha=False)
         overlay_buffer = io.BytesIO()
         overlay = canvas.Canvas(overlay_buffer, pagesize=(page_width, page_height))
         navy = colors.HexColor('#071640')
+
+        # The original logo is baked into the template artwork. Use a crop of
+        # that same logo so its colors and transparent-looking background match.
+        logo_path = Path(__file__).resolve().parent / 'assets' / 'certificate-header-logo.png'
+        if logo_path.exists():
+            overlay.setFillColor(colors.HexColor('#fbfcff'))
+            overlay.rect(84, page_height - 122, 138, 90, fill=1, stroke=0)
+            overlay.drawImage(ImageReader(str(logo_path)), 106, page_height - 103, width=86, height=58, preserveAspectRatio=True, anchor='c')
 
         def draw_centered_fit(text, x, y, width, *, size, font='Helvetica-Bold', color=navy):
             value = str(text or '-')
@@ -14899,11 +14994,33 @@ def _completion_certificate_response(request, completed_student):
             overlay.setFont(font, font_size)
             overlay.drawCentredString(x + width / 2, y, value)
 
+        def cover_template_text(x, y, width, height):
+            # Rebuild the artwork behind baked-in sample text from each row's
+            # actual edge pixels, so replacement text has no visible white box.
+            def edge_color(sample_x, sample_y):
+                pixel_x = min(max(round(sample_x), 0), background.width - 1)
+                pixel_y = min(max(round(page_height - sample_y), 0), background.height - 1)
+                index = pixel_y * background.stride + pixel_x * background.n
+                return background.samples[index:index + 3]
+
+            for row in range(0, int(height), 3):
+                left = edge_color(x - 3, y + row)
+                right = edge_color(x + width + 3, y + row)
+                for column in range(0, int(width), 3):
+                    horizontal = column / max(width - 1, 1)
+                    rgb = [(a + (b - a) * horizontal) / 255 for a, b in zip(left, right)]
+                    overlay.setFillColor(colors.Color(*rgb))
+                    overlay.rect(x + column, y + row, 3.1, 3.1, fill=1, stroke=0)
+
         # This template is a designed image rather than a fillable PDF. The
         # rectangles below cover its sample data only; all artwork stays intact.
-        overlay.setFillColor(colors.HexColor('#fbfcff'))
-        overlay.rect(220, 286, 400, 54, fill=1, stroke=0)
+        cover_template_text(205, 340, 420, 34)
+        cover_template_text(220, 286, 400, 54)
+        cover_template_text(200, 253, 425, 33)
+        draw_centered_fit('This certificate is proudly presented to', 205, 350, 420, size=15)
         draw_centered_fit(student_name, 220, 307, 400, size=33, font='Helvetica-BoldOblique')
+        draw_centered_fit('In recognition of outstanding performance,', 200, 277, 425, size=13)
+        draw_centered_fit('dedication, commitment and exceptional excellence in', 200, 263, 425, size=13)
 
         # Replace the whole sample course banner, including its AI icon, with
         # the selected course name only.
@@ -14911,15 +15028,28 @@ def _completion_certificate_response(request, completed_student):
         overlay.roundRect(200, 204, 408, 48, 24, fill=1, stroke=0)
         draw_centered_fit(course_name, 200, 222, 408, size=25, font='Helvetica-Bold', color=colors.white)
 
-        # Right-side course facts: labels and icons remain from the template;
-        # only their sample values are replaced.
-        overlay.setFillColor(colors.HexColor('#fbfcff'))
-        overlay.rect(698, 348, 120, 27, fill=1, stroke=0)
-        overlay.rect(698, 312, 120, 27, fill=1, stroke=0)
-        overlay.rect(698, 275, 120, 27, fill=1, stroke=0)
-        draw_centered_fit(f'{hours_text} Hours', 698, 356, 120, size=12)
-        draw_centered_fit(training_mode, 698, 320, 120, size=11)
-        draw_centered_fit(issued_date.strftime('%d %b %Y'), 698, 283, 120, size=11)
+        # Move the three right-side facts together, including their icons.
+        cover_template_text(650, 267, 170, 163)
+        draw_centered_fit(f'{hours_text} Hours', 698, 327, 120, size=12)
+        draw_centered_fit(training_mode, 698, 284, 120, size=11)
+        overlay.setStrokeColor(navy)
+        overlay.setLineWidth(1.5)
+        overlay.roundRect(659, 363, 23, 22, 3, fill=0, stroke=1)
+        overlay.line(659, 378, 682, 378)
+        overlay.line(665, 388, 665, 382)
+        overlay.line(676, 388, 676, 382)
+        overlay.circle(666, 372, 1, fill=1, stroke=0)
+        overlay.circle(675, 372, 1, fill=1, stroke=0)
+        overlay.circle(670, 330, 10, fill=0, stroke=1)
+        overlay.line(670, 330, 670, 336)
+        overlay.line(670, 330, 675, 327)
+        overlay.roundRect(659, 286, 22, 16, 2, fill=0, stroke=1)
+        overlay.line(656, 283, 684, 283)
+        overlay.setFillColor(navy)
+        draw_centered_fit(
+            f'{start_date:%d %b %Y} - {end_date:%d %b %Y}',
+            688, 370, 135, size=10,
+        )
 
         # Replace the template's sample badge with the student's actual ID.
         overlay.setFillColor(colors.HexColor('#10165f'))
@@ -14942,7 +15072,17 @@ def _completion_certificate_response(request, completed_student):
         overlay.line(251, 84, 301, 84)
         overlay.setStrokeColor(colors.HexColor('#e1b42b'))
         overlay.line(301, 84, 342, 84)
-        draw_centered_fit(mentor_name or 'Mentor', 195, 106, 155, size=14, font='Helvetica-Oblique')
+        signature_drawn = False
+        if certificate_mentor and certificate_mentor.signature:
+            try:
+                with certificate_mentor.signature.open('rb') as signature_file:
+                    signature_image = ImageReader(signature_file)
+                    overlay.drawImage(signature_image, 211, 94, width=126, height=52, preserveAspectRatio=True, anchor='c', mask='auto')
+                signature_drawn = True
+            except (OSError, ValueError):
+                pass
+        if not signature_drawn:
+            draw_centered_fit(mentor_name or 'Mentor', 195, 106, 155, size=14, font='Helvetica-Oblique')
         draw_centered_fit('Mentor Signature', 195, 63, 155, size=10)
 
         # The director signature is supplied as a project asset. The title
@@ -14973,21 +15113,24 @@ def _completion_certificate_response(request, completed_student):
         # The QR code always opens the public certificate screen, where the
         # learner enters their Student ID before the published PDF is shown.
         certificate_url = f'{get_portal_url(request).rstrip("/")}/certificate'
-        overlay.setFillColor(colors.white)
-        overlay.rect(695, 150, 88, 112, fill=1, stroke=0)
+        overlay.setFillColor(colors.HexColor('#fbfcff'))
+        overlay.rect(690, 135, 105, 140, fill=1, stroke=0)
         qr_code = QrCodeWidget(certificate_url)
         left, bottom, right, top = qr_code.getBounds()
         scale = 74 / max(right - left, top - bottom)
         qr_drawing = Drawing(74, 74, transform=[scale, 0, 0, scale, 0, 0])
         qr_drawing.add(qr_code)
-        renderPDF.draw(qr_drawing, overlay, 702, 177)
-        draw_centered_fit('Scan to verify', 695, 157, 88, size=8)
+        renderPDF.draw(qr_drawing, overlay, 706, 170)
+        draw_centered_fit('Scan to verify', 699, 149, 88, size=8)
         overlay.save()
 
         overlay_buffer.seek(0)
         overlay_page = PdfReader(overlay_buffer).pages[0]
         page = base_pdf.pages[0]
         page.merge_page(overlay_page)
+        # The source PDF has plain white export margins above and below its artwork.
+        page.cropbox.lower_left = (0, 17)
+        page.cropbox.upper_right = (page_width, page_height - 17)
         output = io.BytesIO()
         writer = PdfWriter()
         writer.add_page(page)
@@ -15021,15 +15164,17 @@ def generate_completion_certificate(request, student_id):
             return Response({'error': 'You can only view your own certificate.'}, status=403)
         if not completed_student.certificate_generated_at:
             return Response({'error': 'Your certificate will be available after it is generated by an administrator.'}, status=404)
-    return _completion_certificate_response(request, completed_student)
+    response = _completion_certificate_response(request, completed_student)
+    return _mobile_pdf_preview(response) if request.query_params.get('preview') == '1' else response
 
 
 @api_view(['POST'])
 @permission_classes([IsAdminUser])
+@transaction.atomic
 def publish_completion_certificate(request, student_id):
     """Publish a certificate only after an admin confirms all completion checks."""
     try:
-        completed_student = CompletedStudent.objects.get(id=student_id, completion_type='full')
+        completed_student = CompletedStudent.objects.select_for_update().get(id=student_id, completion_type='full')
     except CompletedStudent.DoesNotExist:
         return Response({'error': f'Student {student_id} not found'}, status=404)
 
@@ -15037,6 +15182,9 @@ def publish_completion_certificate(request, student_id):
     missing = [key for key in required_checks if request.data.get(key) is not True]
     if missing:
         return Response({'error': 'Confirm all payment, session, and assessment checks before generating the certificate.'}, status=400)
+
+    if completed_student.incompletion_reports.filter(replied_at__isnull=True).exists():
+        return Response({'error': 'The assigned counselor must reply to all open incompletion reports before issuing the certificate.'}, status=400)
 
     if not completed_student.certificate_generated_at:
         completed_student.certificate_generated_at = timezone.now()

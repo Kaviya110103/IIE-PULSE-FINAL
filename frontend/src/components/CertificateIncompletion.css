@@ -1,0 +1,22 @@
+.certificate-incompletion { color: #263445; font-size: 14px; line-height: 1.5; letter-spacing: 0; }
+.incompletion-page { padding: 24px; }
+.incompletion-header, .incompletion-filters { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.incompletion-header h2 { margin: 0; font-size: 24px; }
+.incompletion-filters { justify-content: flex-start; }
+.incompletion-filters input, .incompletion-filters select, .incompletion-reply textarea { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; font: inherit; max-width: 100%; box-sizing: border-box; background: white; color: inherit; }
+.incompletion-filters input { width: 320px; }
+.incompletion-scroll { overflow-x: auto; border: 1px solid #dbe2e8; }
+.incompletion-table { border-collapse: collapse; width: 100%; background: white; }
+.incompletion-table th { background: #f1f5f9; text-align: left; font-size: 12px; }
+.incompletion-table th, .incompletion-table td { padding: 12px; border-bottom: 1px solid #e2e8f0; vertical-align: top; min-width: 110px; }
+.incompletion-table small { display: block; margin-top: 6px; color: #526477; font-size: 12px; }
+.incompletion-table .incompletion-note { min-width: 230px; max-width: 360px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.incompletion-button { display: inline-flex; gap: 7px; align-items: center; justify-content: center; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: white; color: #244965; font: inherit; font-weight: 600; cursor: pointer; }
+.incompletion-button:disabled { opacity: .5; cursor: not-allowed; }
+.incompletion-button:focus-visible { outline: 2px solid #1572e8; outline-offset: 2px; }
+.incompletion-empty { padding: 28px; text-align: center; }
+.incompletion-reply { max-width: 720px; margin-top: 24px; border-top: 1px solid #cbd5e1; padding-top: 16px; }
+.incompletion-reply h3 { font-size: 18px; }
+.incompletion-reply textarea { display: block; width: 100%; margin: 8px 0 16px; resize: vertical; }
+.incompletion-reply .incompletion-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .incompletion-page { padding: 16px; } }
