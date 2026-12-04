@@ -1595,6 +1595,60 @@ class ParallelCourseWorkflowTests(TransactionTestCase):
         for kind,item in [('test',test),('quiz',quiz)]:
             self.assertEqual(self.client.post(f'/api/assessments/{kind}/{item.pk}/start/').status_code, 400)
 
+    def test_existing_expired_batch_does_not_block_new_test_and_quiz_assignments(self):
+        yesterday = timezone.localdate() - timedelta(days=1)
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        new_batch = Batches.objects.create(
+            batch_number=f'PAR-LATER-{uuid4().hex[:8]}', course_type='software',
+            course_name=self.course, faculty=self.trainer_one,
+            start_date=date(2026, 1, 1), end_date=date(2026, 3, 1),
+            batch_timing='morning', branch='100ft',
+        )
+        test = QuizTest.objects.create(title='Reusable test', test_type='technical', created_by=self.trainer_one)
+        quiz = Quiz.objects.create(title='Reusable quiz', quiz_scope='staff_batch', created_by=self.trainer_one)
+        QuizQuestion.objects.create(
+            quiz=quiz, question_number=1, question_text='Choose A',
+            option_a='A', option_b='B', correct_answer='A',
+        )
+        self.client.force_authenticate(user=self.trainer_one_user)
+        first_schedule = {str(self.batch_one.pk): {'test_date': timezone.localdate().isoformat(), 'duration_minutes': 25}}
+        first = {'batch_ids': [self.batch_one.pk], 'batch_schedules': first_schedule}
+        self.assertEqual(self.client.post('/api/assigned-tests/', {**first, 'test': test.pk}, format='json').status_code, 200)
+        self.assertEqual(self.client.post(f'/api/quiz/{quiz.pk}/assign/', first, format='json').status_code, 200)
+        AssignedTest.objects.filter(test=test, batch=self.batch_one).update(test_date=yesterday)
+        quiz.refresh_from_db()
+        quiz.batch_schedules[str(self.batch_one.pk)]['test_date'] = yesterday.isoformat()
+        quiz.save(update_fields=['batch_schedules'])
+
+        later = {
+            'batch_ids': [self.batch_one.pk, new_batch.pk],
+            'batch_schedules': {str(new_batch.pk): {'test_date': tomorrow.isoformat(), 'duration_minutes': 40}},
+        }
+        test_response = self.client.post('/api/assigned-tests/', {**later, 'test': test.pk, 'replace_assignments': True}, format='json')
+        self.assertEqual(test_response.status_code, 200, test_response.data)
+        quiz_response = self.client.post(f'/api/quiz/{quiz.pk}/assign/', later, format='json')
+        self.assertEqual(quiz_response.status_code, 200, quiz_response.data)
+        self.assertEqual(AssignedTest.objects.get(test=test, batch=self.batch_one).test_date, yesterday)
+        self.assertEqual(AssignedTest.objects.get(test=test, batch=new_batch).test_date, tomorrow)
+        quiz.refresh_from_db()
+        self.assertSetEqual(set(quiz.assigned_batches.values_list('id', flat=True)), {self.batch_one.pk, new_batch.pk})
+        self.assertEqual(quiz.batch_schedules[str(self.batch_one.pk)]['test_date'], yesterday.isoformat())
+        self.assertEqual(quiz.batch_schedules[str(new_batch.pk)]['test_date'], tomorrow.isoformat())
+
+        full_schedules = {
+            str(self.batch_one.pk): {'test_date': yesterday.isoformat(), 'duration_minutes': 25},
+            str(new_batch.pk): {'test_date': tomorrow.isoformat(), 'duration_minutes': 40},
+        }
+        full = {'batch_ids': [self.batch_one.pk, new_batch.pk], 'batch_schedules': full_schedules}
+        test_response = self.client.post('/api/assigned-tests/', {**full, 'test': test.pk, 'replace_assignments': True}, format='json')
+        self.assertEqual(test_response.status_code, 200, test_response.data)
+        quiz_response = self.client.post(f'/api/quiz/{quiz.pk}/assign/', full, format='json')
+        self.assertEqual(quiz_response.status_code, 200, quiz_response.data)
+
+        missing_new_schedule = {'batch_ids': [self.batch_one.pk, new_batch.pk], 'batch_schedules': {}}
+        self.assertEqual(self.client.post('/api/assigned-tests/', {**missing_new_schedule, 'test': test.pk}, format='json').status_code, 200)
+        self.assertEqual(self.client.post(f'/api/quiz/{quiz.pk}/assign/', missing_new_schedule, format='json').status_code, 200)
+
     def test_staff_can_sync_test_assignments_and_set_a_batch_window(self):
         test = QuizTest.objects.create(
             title='Scheduled technical test', test_type='technical',
