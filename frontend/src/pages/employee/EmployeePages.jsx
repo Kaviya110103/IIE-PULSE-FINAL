@@ -5274,7 +5274,7 @@ export function ViewTests() {
     const id = String(batchId)
     setAssignmentSchedules(prev => prev[id] ? prev : {
       ...prev,
-      [id]: { test_date: toLocalDateInputValue(new Date()), duration_minutes: selectedTest?.duration_minutes || 30 },
+      [id]: { test_date: '', duration_minutes: selectedTest?.duration_minutes || 30 },
     })
     setSelectedBatchIds(prev => (
       prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
@@ -5305,11 +5305,18 @@ export function ViewTests() {
     if (!selectedTest) {
       return
     }
-    if (selectedBatchIds.some(id => !assignmentSchedules[id]?.test_date || !(Number(assignmentSchedules[id]?.duration_minutes) > 0))) {
+    const existing = new Map((selectedTest.assigned_batch_details || []).map(item => [String(item.id), item]))
+    const changedIds = selectedBatchIds.filter(id => {
+      const previous = existing.get(id)
+      if (!previous) return true
+      return assignmentSchedules[id]?.test_date !== previous.test_date ||
+        Number(assignmentSchedules[id]?.duration_minutes) !== Number(previous.duration_minutes || parseInt(assignmentDuration(previous)) || selectedTest.duration_minutes || 30)
+    })
+    if (changedIds.some(id => !assignmentSchedules[id]?.test_date || !(Number(assignmentSchedules[id]?.duration_minutes) > 0))) {
       toast.error('Choose a date and duration for every selected batch')
       return
     }
-    if (selectedBatchIds.some(id => assignmentSchedules[id].test_date < toLocalDateInputValue(new Date()))) {
+    if (changedIds.some(id => assignmentSchedules[id].test_date < toLocalDateInputValue(new Date()))) {
       toast.error('Choose today or a future date. Past-dated tests are already expired.')
       return
     }
@@ -5317,7 +5324,7 @@ export function ViewTests() {
       await api.post('/assigned-tests/', {
         test: selectedTest.id,
         batch_ids: selectedBatchIds,
-        batch_schedules: assignmentSchedules,
+        batch_schedules: Object.fromEntries(selectedBatchIds.map(id => [id, assignmentSchedules[id]])),
         replace_assignments: true,
       })
       toast.success(selectedBatchIds.length
@@ -6152,13 +6159,36 @@ export function ManageQuizzes() {
 
   const toggleBatchSelection = (batchId) => {
     const value = String(batchId)
+    if (!batchSchedules[value]) {
+      setBatchSchedules(current => ({ ...current, [value]: { test_date: '', duration_minutes: assignQuiz?.duration_minutes || 30 } }))
+    }
     setSelectedBatchIds(current => current.includes(value) ? current.filter(id => id !== value) : [...current, value])
   }
 
   const saveBatchAssignment = async () => {
+    const previousSchedules = assignQuiz?.batch_schedules || {}
+    const changedIds = selectedBatchIds.filter(id => {
+      const previous = previousSchedules[id]
+      if (!previous) return true
+      const previousDuration = previous.duration_minutes ||
+        (previous.end_time && previous.start_time && (Date.parse(`2000-01-01T${previous.end_time}`) - Date.parse(`2000-01-01T${previous.start_time}`)) / 60000) ||
+        assignQuiz.duration_minutes || 30
+      return batchSchedules[id]?.test_date !== previous.test_date || Number(batchSchedules[id]?.duration_minutes) !== Number(previousDuration)
+    })
+    if (changedIds.some(id => !batchSchedules[id]?.test_date || !(Number(batchSchedules[id]?.duration_minutes) > 0))) {
+      toast.error('Choose a date and duration for every newly selected batch')
+      return
+    }
+    if (changedIds.some(id => batchSchedules[id].test_date < toLocalDateInputValue(new Date()))) {
+      toast.error('Choose today or a future date for new quiz assignments')
+      return
+    }
     setAssigning(true)
     try {
-      await api.post(`/quiz/${assignQuiz.id}/assign/`, { batch_ids: selectedBatchIds, batch_schedules: batchSchedules })
+      await api.post(`/quiz/${assignQuiz.id}/assign/`, {
+        batch_ids: selectedBatchIds,
+        batch_schedules: Object.fromEntries(selectedBatchIds.map(id => [id, batchSchedules[id]])),
+      })
       toast.success('Quiz assigned to selected batches')
       setAssignQuiz(null)
       setSelectedBatchIds([])
@@ -6333,7 +6363,7 @@ export function ManageQuizzes() {
                   <span className="employee-hint">{batch.course_name_display || ''}</span>
                 </label>
                 {checked && <div style={{ display: 'grid', gap: 8, marginTop: 12 }}>
-                  {[['test_date','Date','date'],['duration_minutes','Duration (minutes)','number']].map(([key,label,type]) => <label key={key} className="employee-label">{label}<input className="employee-input" type={type} min={type==='number'?1:undefined} max={type==='number'?2880:undefined} value={batchSchedules[batchId]?.[key] ?? ''} onChange={e => setBatchSchedules(prev=>({...prev,[batchId]:{...prev[batchId],[key]:e.target.value}}))}/></label>)}
+                  {[['test_date','Date','date'],['duration_minutes','Duration (minutes)','number']].map(([key,label,type]) => <label key={key} className="employee-label">{label}<input className="employee-input" type={type} min={type==='number'?1:toLocalDateInputValue(new Date())} max={type==='number'?2880:undefined} value={batchSchedules[batchId]?.[key] ?? ''} onChange={e => setBatchSchedules(prev=>({...prev,[batchId]:{...prev[batchId],[key]:e.target.value}}))}/></label>)}
                   <small>This quiz expires two days after the assigned date begins. The timer starts when the student begins the quiz.</small>
                 </div>}
                 </div>
