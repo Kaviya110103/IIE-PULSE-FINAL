@@ -5888,16 +5888,25 @@ class AssignedTestListView(generics.ListCreateAPIView):
         default_date = str(request.data.get('test_date') or test.test_date or '').strip()
         default_start = (request.data.get('start_time') or '').strip()
         default_end = (request.data.get('end_time') or '').strip()
+        existing_assignments = {
+            assignment.batch_id: assignment
+            for assignment in AssignedTest.objects.filter(test=test, batch__in=batches)
+        }
         parsed_schedules = {}
         for batch in batches:
             schedule = schedules.get(str(batch.id)) or schedules.get(batch.id) or {}
+            if not schedule and batch.id in existing_assignments:
+                parsed_schedules[batch.id] = None
+                continue
             raw_date = str(schedule.get('test_date') or default_date).strip()
             if 'duration_minutes' in schedule:
                 try:
                     parsed_schedules[batch.id] = dict(test_date=datetime.strptime(raw_date, '%Y-%m-%d').date(), duration_minutes=_duration(schedule['duration_minutes']), start_time=None, end_time=None)
                 except (TypeError, ValueError):
                     return Response({'error': 'Choose a date and duration of 1 to 2880 minutes for each batch.'}, status=400)
-                if parsed_schedules[batch.id]['test_date'] < timezone.localdate():
+                existing = existing_assignments.get(batch.id)
+                unchanged = existing and all(getattr(existing, key) == value for key, value in parsed_schedules[batch.id].items())
+                if not unchanged and parsed_schedules[batch.id]['test_date'] < timezone.localdate():
                     return Response({'error': 'Choose today or a future test date. Past-dated tests have already expired.'}, status=400)
                 continue
             raw_start = str(schedule.get('start_time') or default_start).strip()
@@ -5924,7 +5933,10 @@ class AssignedTestListView(generics.ListCreateAPIView):
             assigned = []
             for batch in batches:
                 schedule = parsed_schedules[batch.id]
-                existing = AssignedTest.objects.filter(test=test, batch=batch).first()
+                existing = existing_assignments.get(batch.id)
+                if schedule is None:
+                    assigned.append(existing)
+                    continue
                 if existing and any(getattr(existing, key) != value for key, value in schedule.items()):
                     schedule = {**schedule, 'assigned_date': timezone.now()}
                 assigned_test, _ = AssignedTest.objects.update_or_create(
@@ -6847,13 +6859,24 @@ def assign_quiz_to_batches(request, quiz_id):
     raw_batch_ids = [value for idx, value in enumerate(raw_batch_ids) if value and value not in raw_batch_ids[:idx]]
 
     schedules = request.data.get('batch_schedules', {})
+    if not isinstance(schedules, dict):
+        return Response({'error': 'Invalid batch timing data.'}, status=400)
+    existing_schedules = quiz.batch_schedules or {}
     validated_schedules = {}
     try:
         for batch_id in raw_batch_ids:
-            value = schedules.get(str(batch_id), {})
+            value = schedules.get(str(batch_id))
+            if not value and str(batch_id) in existing_schedules:
+                validated_schedules[str(batch_id)] = existing_schedules[str(batch_id)]
+                continue
+            if not isinstance(value, dict):
+                raise ValueError('Missing batch schedule')
             day = datetime.strptime(value['test_date'], '%Y-%m-%d').date()
             if 'duration_minutes' in value:
-                validated_schedules[str(batch_id)] = {'test_date': day.isoformat(), 'duration_minutes': _duration(value['duration_minutes'])}
+                new_schedule = {'test_date': day.isoformat(), 'duration_minutes': _duration(value['duration_minutes'])}
+                if day < timezone.localdate() and new_schedule != existing_schedules.get(str(batch_id)):
+                    return Response({'error': 'Choose today or a future date for new quiz assignments.'}, status=400)
+                validated_schedules[str(batch_id)] = new_schedule
                 continue
             start = datetime.strptime(value['start_time'][:5], '%H:%M').time()
             end = datetime.strptime(value['end_time'][:5], '%H:%M').time()
