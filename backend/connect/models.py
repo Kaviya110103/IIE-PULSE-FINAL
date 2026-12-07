@@ -1673,6 +1673,7 @@ class CompletedStudent(models.Model):
     
     # Generated report
     completion_report = models.FileField(upload_to='completed_reports/', null=True, blank=True)
+    report_snapshot = models.JSONField(null=True, blank=True)
     certificate_generated_at = models.DateTimeField(null=True, blank=True)
     
     # Metadata
