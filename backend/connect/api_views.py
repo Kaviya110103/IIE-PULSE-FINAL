@@ -8742,6 +8742,17 @@ def _completion_batch_for_student(student, requested_batch_id=None):
     return student.assigned_batch
 
 
+def _course_completion_counts(student, batch):
+    sessions = list(CourseSession.objects.filter(batch=batch).values_list('id', 'staff_completed'))
+    confirmed_ids = set(Student_Session_Progress.objects.filter(
+        student=student, session_id__in=[session_id for session_id, _ in sessions],
+        staff_completed=True, completed=True, student_status='completed',
+    ).values_list('session_id', flat=True))
+    total = len(sessions)
+    completed = sum(1 for session_id, trainer_done in sessions if trainer_done and session_id in confirmed_ids)
+    return completed, total
+
+
 def _close_completed_course_enrollments(student, batch):
     """Close only the completed course and retain every other active course."""
     if not batch or not batch.course_name_id:
@@ -8811,13 +8822,11 @@ def mark_student_completed_by_admin_or_counselor(request, student_id):
             'completed_student_id': already_completed.id,
         })
 
-    total_sessions = CourseSession.objects.filter(batch=batch).count()
-    completed_sessions = Student_Session_Progress.objects.filter(
-        student=student,
-        session__batch=batch,
-        completed=True,
-        student_status='completed',
-    ).count()
+    completed_sessions, total_sessions = _course_completion_counts(student, batch)
+    if not total_sessions or completed_sessions != total_sessions:
+        return Response({
+            'error': 'All trainer sessions and student confirmations must be completed before graduation.'
+        }, status=400)
     trainer = batch.faculty or student.assigned_staff or actor_employee
     defaults = _completed_student_defaults(student, trainer, completed_sessions, total_sessions, batch=batch)
 
@@ -8837,6 +8846,12 @@ def mark_student_completed_by_admin_or_counselor(request, student_id):
 
         old_batch = batch
         _close_completed_course_enrollments(student, batch)
+
+        if completed_student.report_snapshot is None:
+            completed_student.report_snapshot = _completion_report_payload(
+                completed_student, student=student, batch=batch, snapshot=False,
+            )
+            completed_student.save(update_fields=['report_snapshot'])
 
         # Keep the progress history after graduation.  Completed students no
         # longer appear in active-batch queries, while their completion report
@@ -8868,22 +8883,11 @@ def complete_student_by_trainer(request, student_id):
     if not _is_batch_trainer(batch, trainer) and not (request.user.is_staff or request.user.is_superuser):
         return Response({'error': 'Only a trainer assigned to this batch can complete this student.'}, status=403)
 
-    total_sessions = CourseSession.objects.filter(batch=batch).count()
-    student_completed = Student_Session_Progress.objects.filter(
-        student=student,
-        session__batch=batch,
-        completed=True,
-        student_status='completed',
-    ).count()
-    mentor_completed = Student_Session_Progress.objects.filter(
-        student=student,
-        session__batch=batch,
-        staff_completed=True,
-    ).count()
+    student_completed, total_sessions = _course_completion_counts(student, batch)
 
     if total_sessions == 0:
         return Response({'error': 'No sessions found for this batch.'}, status=400)
-    if mentor_completed < total_sessions or student_completed < total_sessions:
+    if student_completed < total_sessions:
         return Response({
             'error': 'Complete all mentor sessions and wait for student confirmation before moving to completed.'
         }, status=400)
@@ -8923,6 +8927,12 @@ def complete_student_by_trainer(request, student_id):
 
         old_batch = batch
         _close_completed_course_enrollments(student, batch)
+
+        if completed_student.report_snapshot is None:
+            completed_student.report_snapshot = _completion_report_payload(
+                completed_student, student=student, batch=batch, snapshot=False,
+            )
+            completed_student.save(update_fields=['report_snapshot'])
 
         # Keep the progress history after graduation.  It is used by both the
         # graduate report and the student's own Reports module.
@@ -14307,8 +14317,11 @@ def _completion_report_course_batches(batch):
     ]
 
 
-def _completion_report_payload(completed_student=None, *, student=None, batch=None, is_completed=True):
+def _completion_report_payload(completed_student=None, *, student=None, batch=None, is_completed=True, snapshot=True):
     """Create one authoritative report for a completed or in-progress course."""
+    is_graduate_report = bool(completed_student and completed_student.completion_type == 'full')
+    if is_graduate_report and snapshot and completed_student.report_snapshot is not None:
+        return completed_student.report_snapshot
     if student is None and completed_student is not None:
         student = _completed_report_student(completed_student)
     if batch is None and completed_student is not None:
@@ -14363,21 +14376,26 @@ def _completion_report_payload(completed_student=None, *, student=None, batch=No
         )
     } if student and sessions else {}
     session_rows = []
+    legacy_full_completion = bool(
+        is_graduate_report and snapshot and completed_student.total_sessions_count
+        and completed_student.completed_sessions_count >= completed_student.total_sessions_count
+    )
     for session in sessions:
         progress = progress_by_session.get(session.id)
         legacy = legacy_by_session.get(session.id)
         # Reports follow the same completion source as the logsheet UI.
         # Progress rows and historical daily audits must not make a trainer
         # session appear completed before the trainer marks it.
-        trainer_done = bool(session.staff_completed)
+        trainer_done = bool(session.staff_completed) or legacy_full_completion
         student_done = bool(progress and (progress.completed or progress.student_status == 'completed')) or bool(
             legacy and legacy.student_status == 'completed'
-        )
-        trainer_date = session.completed_date
+        ) or legacy_full_completion
+        trainer_date = session.completed_date or (completed_student.completion_date if legacy_full_completion else None)
         student_date = (
             (progress.student_confirmed_at if progress else None) or
             (progress.completed_date if progress else None) or
-            (legacy.student_confirmed_at if legacy else None)
+            (legacy.student_confirmed_at if legacy else None) or
+            (completed_student.completion_date if legacy_full_completion else None)
         )
         session_rows.append({
             'session_number': session.session_number,
@@ -14498,7 +14516,7 @@ def _completion_report_payload(completed_student=None, *, student=None, batch=No
         batch.batch_code or batch.batch_number
         if batch else completed_student.batch_number
     )
-    return {
+    payload = {
         'id': completed_student.id if completed_student else f'active-{batch.id}',
         'is_completed': is_completed,
         'student': {
@@ -14535,6 +14553,13 @@ def _completion_report_payload(completed_student=None, *, student=None, batch=No
             'payment_history': payment_history,
         },
     }
+    if is_graduate_report and snapshot and completed_student.report_snapshot is None:
+        created = CompletedStudent.objects.filter(pk=completed_student.pk, report_snapshot__isnull=True).update(
+            report_snapshot=payload,
+        )
+        if not created:
+            return CompletedStudent.objects.values_list('report_snapshot', flat=True).get(pk=completed_student.pk)
+    return payload
 
 
 @api_view(['GET'])

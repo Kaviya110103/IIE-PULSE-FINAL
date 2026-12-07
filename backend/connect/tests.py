@@ -373,6 +373,68 @@ class MultiCourseCompletionTests(TestCase):
         self.assertFalse(active_students_queryset().filter(id=self.student.id).exists())
         self.assertEqual(CompletedStudent.objects.filter(original_student_id=str(self.student.id)).count(), 2)
 
+    def test_graduate_report_stays_completed_after_trainer_unticks(self):
+        self.client.force_authenticate(user=self.trainer_user)
+        response = self.client.post(
+            f'/api/students/{self.student.id}/complete/',
+            {'batch_id': self.analytics_batch.id}, format='json',
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        completed = CompletedStudent.objects.get(pk=response.data['completed_student_id'])
+        self.assertTrue(completed.report_snapshot['sessions'][0]['trainer_completed'])
+        self.assertTrue(completed.report_snapshot['sessions'][0]['student_completed'])
+
+        CourseSession.objects.filter(pk=self.session.pk).update(staff_completed=False, completed_date=None)
+        Student_Session_Progress.objects.filter(student=self.student, session=self.session).update(
+            staff_completed=False, completed=False, student_status='not_started',
+        )
+        from connect.api_views import _completion_report_payload
+        report = _completion_report_payload(completed)
+        self.assertTrue(report['sessions'][0]['trainer_completed'])
+        self.assertTrue(report['sessions'][0]['student_completed'])
+
+    def test_existing_graduate_report_recovers_and_freezes_full_session_history(self):
+        completed = CompletedStudent.objects.create(
+            original_student_id=str(self.student.id), student_id=self.student.student_id,
+            email=self.student.email, first_name=self.student.first_name,
+            last_name=self.student.last_name, mobile_no=self.student.mobile_no,
+            date_of_birth=self.student.date_of_birth, city=self.student.city,
+            state=self.student.state, qualification=self.student.qualification,
+            course=self.analytics.course_name, gender=self.student.gender,
+            branch=self.student.branch, batch_number=self.analytics_batch.batch_number,
+            batch_id=str(self.analytics_batch.id), batch_start_date=self.analytics_batch.start_date,
+            batch_end_date=self.analytics_batch.end_date, faculty_name='Course Trainer',
+            course_name=self.analytics.course_name, completed_sessions_count=1,
+            total_sessions_count=1,
+        )
+        CourseSession.objects.filter(pk=self.session.pk).update(staff_completed=False, completed_date=None)
+        Student_Session_Progress.objects.filter(student=self.student, session=self.session).update(
+            staff_completed=False, completed=False, student_status='not_started',
+        )
+        from connect.api_views import _completion_report_payload
+        report = _completion_report_payload(completed)
+        self.assertTrue(report['sessions'][0]['trainer_completed'])
+        self.assertTrue(report['sessions'][0]['student_completed'])
+        completed.refresh_from_db()
+        self.assertEqual(completed.report_snapshot, report)
+
+    def test_admin_cannot_graduate_unconfirmed_sessions(self):
+        admin = User.objects.create_superuser(
+            f'completion-admin-{uuid4().hex[:8]}', 'completion-admin@example.com', 'pass123',
+        )
+        self.client.force_authenticate(user=admin)
+        Student_Session_Progress.objects.filter(student=self.student, session=self.session).update(
+            completed=False, student_status='pending',
+        )
+
+        response = self.client.post(
+            f'/api/students/{self.student.id}/mark-completed/',
+            {'batch_id': self.analytics_batch.id}, format='json',
+        )
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(CompletedStudent.objects.filter(original_student_id=str(self.student.id)).exists())
+
     def test_completed_course_stays_visible_to_student_with_lifelong_content_access(self):
         self.client.force_authenticate(user=self.trainer_user)
         response = self.client.post(
