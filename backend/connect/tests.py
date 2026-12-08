@@ -1453,8 +1453,10 @@ class ParallelCourseWorkflowTests(TransactionTestCase):
         self.assertIn(pk, self.client.get(inbox).data['unread'])
         self.assertNotIn(pk, self.client.post(inbox, {'ids': [pk]}, format='json').data['unread'])
         self.assertNotIn(pk, self.client.get(inbox).data['unread'])
-        self.assertEqual(set(self.client.get(detail).data['questions'][0]), {'question', 'options'})
+        self.assertEqual(self.client.get(detail).status_code, 403)
         self.assertEqual(self.client.get(url).data['streak'], 0)
+        self.assertEqual(self.client.post(f'{detail}start/', {'duration_minutes': 10}).status_code, 200)
+        self.assertEqual(set(self.client.get(detail).data['questions'][0]), {'question', 'options'})
         self.assertEqual(self.client.post(detail, {'answers': [0]}, format='json').status_code, 201)
         self.assertEqual(self.client.post(detail, {'answers': [1]}, format='json').status_code, 409)
         summary = self.client.get(url).data
@@ -1464,6 +1466,7 @@ class ParallelCourseWorkflowTests(TransactionTestCase):
         from connect.models import DailyActivityChallenge
         first = DailyActivityChallenge.objects.get(pk=pk)
         second = DailyActivityChallenge.objects.create(title='Second challenge', category=first.category, uploader=first.uploader, questions=first.questions)
+        self.assertEqual(self.client.post(f'{url}{second.pk}/start/', {'duration_minutes': 15}).status_code, 200)
         self.assertEqual(self.client.post(f'{url}{second.pk}/', {'answers': [1]}, format='json').status_code, 201)
         self.assertEqual(self.client.get(url).data['streak'], 2)
         self.client.force_authenticate(user=self.trainer_two_user)
@@ -1482,6 +1485,64 @@ class ParallelCourseWorkflowTests(TransactionTestCase):
             summary = self.client.get(url).data
             self.assertEqual(summary['streak'], 0)
             self.assertEqual(summary['history'][0]['days'], 2)
+
+    def test_daily_challenge_duration_and_auto_completion(self):
+        from connect.models import DailyActivityAttempt, DailyActivityChallenge, DailyActivityRun
+        item = DailyActivityChallenge.objects.create(
+            title='Timed practice', category='Aptitude', uploader=self.trainer_one,
+            questions=[{'question': 'Choose A', 'options': ['A', 'B', 'C', 'D'], 'correct': 0, 'explanation': 'A is right.'}],
+        )
+        url = f'/api/daily-activity/{item.pk}/'
+        self.client.force_authenticate(user=self.student_user)
+        self.assertEqual(self.client.post(url, {'answers': [0]}, format='json').status_code, 400)
+        self.assertEqual(self.client.post(url + 'start/', {'duration_minutes': 11}).status_code, 400)
+        started = self.client.post(url + 'start/', {'duration_minutes': 10}).data
+        self.assertEqual(self.client.post(url + 'start/', {'duration_minutes': 30}).data['deadline'], started['deadline'])
+        self.assertEqual(DailyActivityRun.objects.get(student=self.student, challenge=item).duration_minutes, 10)
+        self.assertEqual(self.client.patch(url, {'answers': [0]}, format='json').status_code, 200)
+        self.assertNotIn('explanation', self.client.get(url).data['questions'][0])
+        DailyActivityRun.objects.filter(student=self.student, challenge=item).update(deadline=timezone.now() - timedelta(seconds=1))
+        summary = self.client.get('/api/daily-activity/').data
+        self.assertEqual(summary['results'][0]['score'], 1)
+        self.assertTrue(summary['results'][0]['auto_submitted'])
+        self.assertEqual(summary['streak'], 0)
+        self.assertEqual(DailyActivityAttempt.objects.filter(student=self.student, challenge=item).count(), 1)
+        self.assertEqual(self.client.post(url, {'answers': [0]}, format='json').status_code, 409)
+        self.assertEqual(self.client.get(url).data['questions'][0]['explanation'], 'A is right.')
+
+    def test_daily_challenge_retake_keeps_results_without_extra_streak(self):
+        from connect.models import DailyActivityAttempt, DailyActivityChallenge, DailyActivityRun
+        item = DailyActivityChallenge.objects.create(
+            title='Repeat practice', category='Grammar', uploader=self.trainer_one,
+            questions=[{'question': 'Choose A', 'options': ['A', 'B', 'C', 'D'], 'correct': 0, 'explanation': 'A is right.'}],
+        )
+        url = f'/api/daily-activity/{item.pk}/'
+        start = url + 'start/'
+        self.client.force_authenticate(user=self.student_user)
+        self.assertEqual(self.client.post(start, {'duration_minutes': 10}, format='json').status_code, 200)
+        self.assertEqual(self.client.post(url, {'answers': [0]}, format='json').status_code, 201)
+        first = DailyActivityAttempt.objects.get(student=self.student, challenge=item)
+        self.assertEqual(self.client.post(start, {'duration_minutes': 15}, format='json').status_code, 409)
+        self.assertEqual(self.client.post(start, {'duration_minutes': 15, 'retake': True}, format='json').status_code, 200)
+        active = self.client.get(url).data
+        self.assertFalse(active['completed'])
+        self.assertEqual(active['attempt_number'], 2)
+        self.assertEqual(self.client.get(url, {'attempt_id': first.pk}).data['questions'][0]['selected'], 0)
+        self.assertEqual(self.client.post(url, {'answers': [1]}, format='json').status_code, 201)
+        results = self.client.get('/api/daily-activity/').data
+        self.assertEqual((results['streak'], results['completed']), (1, 1))
+        self.assertEqual([result['score'] for result in results['results']], [0, 1])
+        self.assertEqual([result['attempt_number'] for result in results['results']], [2, 1])
+        self.assertEqual(DailyActivityAttempt.objects.filter(student=self.student, challenge=item).count(), 2)
+        self.assertEqual(self.client.get(url, {'attempt_id': first.pk}).data['questions'][0]['selected'], 0)
+        self.assertTrue(results['results'][0]['can_retake'])
+        self.assertFalse(results['results'][1]['can_retake'])
+        self.assertEqual(self.client.post(start, {'duration_minutes': 20, 'retake': True}, format='json').status_code, 200)
+        DailyActivityRun.objects.filter(student=self.student, challenge=item).update(deadline=timezone.now() - timedelta(seconds=1))
+        after_expiry = self.client.get('/api/daily-activity/').data
+        self.assertEqual(after_expiry['streak'], 1)
+        self.assertEqual(after_expiry['results'][0]['attempt_number'], 3)
+        self.assertTrue(after_expiry['results'][0]['auto_submitted'])
 
     def test_student_sees_materials_from_every_active_batch(self):
         first = StudyMaterial.objects.create(
@@ -1650,12 +1711,44 @@ class ParallelCourseWorkflowTests(TransactionTestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(self.client.post(f'/api/quiz/{quiz.pk}/take/', {'answers':{}, 'auto_submitted':True}, format='json').status_code, 400)
         prior = yesterday - timedelta(days=1)
-        AssignedTest.objects.filter(test=test).update(test_date=prior)
+        assigned_long_ago = timezone.now() - timedelta(hours=49)
+        AssignedTest.objects.filter(test=test).update(test_date=prior, assigned_date=assigned_long_ago)
         quiz.refresh_from_db()
         quiz.batch_schedules[str(self.batch_one.pk)]['test_date'] = prior.isoformat()
+        quiz.batch_schedules[str(self.batch_one.pk)]['assigned_at'] = assigned_long_ago.isoformat()
         quiz.save(update_fields=['batch_schedules'])
         for kind,item in [('test',test),('quiz',quiz)]:
             self.assertEqual(self.client.post(f'/api/assessments/{kind}/{item.pk}/start/').status_code, 400)
+
+    def test_assessment_window_expires_48_hours_after_assignment(self):
+        from connect.api_views import _two_day_window
+        assigned_at = timezone.now()
+        start, end = _two_day_window(timezone.localdate(), assigned_at)
+        self.assertEqual(start, assigned_at)
+        self.assertEqual(end, assigned_at + timedelta(hours=48))
+        self.assertLess(assigned_at + timedelta(hours=47, minutes=59), end)
+        future_date = timezone.localdate() + timedelta(days=1)
+        future_start, future_end = _two_day_window(future_date, assigned_at)
+        self.assertEqual(timezone.localtime(future_start).date(), future_date)
+        self.assertEqual(future_end - future_start, timedelta(hours=48))
+
+    def test_logsheet_sync_keeps_completed_session_identity(self):
+        from connect.api_views import sync_missing_sessions_from_logsheet
+        completed = CourseSession.objects.create(
+            batch=self.batch_one, session_number=1, title='Completed lesson',
+            topics='Original topics', staff_completed=True,
+        )
+        parsed = [
+            {'session_number': 1, 'title': 'Changed lesson', 'topics': 'Changed topics'},
+            {'session_number': 2, 'title': 'New lesson', 'topics': 'New topics'},
+        ]
+        with patch('connect.api_views.extract_sessions_from_logsheet', return_value=parsed):
+            self.assertEqual(sync_missing_sessions_from_logsheet(self.batch_one), 1)
+        completed.refresh_from_db()
+        self.assertEqual(completed.session_number, 1)
+        self.assertEqual(completed.title, 'Completed lesson')
+        self.assertTrue(completed.staff_completed)
+        self.assertFalse(CourseSession.objects.get(batch=self.batch_one, session_number=2).staff_completed)
 
     def test_existing_expired_batch_does_not_block_new_test_and_quiz_assignments(self):
         yesterday = timezone.localdate() - timedelta(days=1)
