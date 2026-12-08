@@ -275,7 +275,7 @@ export default function QuizHome() {
                       </View>
                       <View style={styles.cardTitleCopy}>
                         <Text style={styles.cardTitle}>{test.test_title}</Text>
-                        {test.two_day_window && <Text>This test is available for two days from the assigned date. Duration: {test.duration_minutes} minutes.</Text>}
+                        {test.two_day_window && <Text>This test is available for 48 hours from assignment or the selected date, whichever is later. Duration: {test.duration_minutes} minutes.</Text>}
                         <Text style={[styles.statusPill, styles.statusReady]}>
                           {(test.status || "available") === "available" ? "Ready to attend" : test.status}
                         </Text>
@@ -425,7 +425,7 @@ function ExcelQuizCard({ quiz, onStart }: { quiz: QuizItem; onStart: () => void 
         </View>
         <View style={styles.cardTitleCopy}>
           <Text style={styles.cardTitle}>{quiz.title}</Text>
-          {quiz.two_day_window && <Text>This quiz is available for two days from the assigned date.</Text>}
+          {quiz.two_day_window && <Text>This quiz is available for 48 hours from assignment or the selected date, whichever is later.</Text>}
           <Text style={[styles.statusPill, styles.statusReady]}>
             {(quiz.status || "available") === "available" ? "Available" : (quiz.status || "closed")}
           </Text>

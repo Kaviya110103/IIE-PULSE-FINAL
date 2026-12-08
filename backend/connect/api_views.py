@@ -17,7 +17,7 @@ from django.db.models import Q, Count, Prefetch, Sum
 from django.db.models.functions import Lower, Trim
 from django.db import DatabaseError, IntegrityError, OperationalError
 from django.utils import timezone
-from django.utils.dateparse import parse_date
+from django.utils.dateparse import parse_date, parse_datetime
 from rest_framework import generics, status
 from rest_framework.decorators import api_view, permission_classes, parser_classes
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
@@ -2803,9 +2803,14 @@ def _student_current_content_batches(student):
     return _student_accessible_batches(student) if student else []
 
 
-def _two_day_window(day):
-    start = timezone.make_aware(datetime.fromisoformat(str(day)))
-    return start, start + timedelta(days=2)
+def _two_day_window(day, assigned_at=None):
+    start = timezone.make_aware(datetime.combine(day if hasattr(day, 'year') else parse_date(str(day)), datetime.min.time()))
+    if assigned_at:
+        assigned = parse_datetime(assigned_at) if isinstance(assigned_at, str) else assigned_at
+        if timezone.is_naive(assigned):
+            assigned = timezone.make_aware(assigned)
+        start = max(start, assigned)
+    return start, start + timedelta(hours=48)
 
 
 def _duration(value):
@@ -2822,15 +2827,15 @@ def _clock_spec(student, kind, pk, assignment_id=None, *, at=None):
         assignments = AssignedTest.objects.filter(test_id=pk, batch__in=batches).order_by('-assigned_date')
         if assignment_id:
             assignments = assignments.filter(pk=assignment_id)
-        windows = [(a.test_date, a.duration_minutes, f't:{a.pk}:{a.assigned_date.isoformat()}') for a in assignments if a.duration_minutes]
+        windows = [(a.test_date, a.assigned_date, a.duration_minutes, f't:{a.pk}:{a.assigned_date.isoformat()}') for a in assignments if a.duration_minutes]
     else:
         quiz = Quiz.objects.filter(pk=pk, is_published=True).first()
         if not quiz:
             return None
         ids = {str(b.pk) for b in batches}
-        windows = [(s['test_date'], s['duration_minutes'], f'q:{pk}:{k}:{s["test_date"]}:{s["duration_minutes"]}') for k,s in quiz.batch_schedules.items() if k in ids and s.get('duration_minutes')]
-    for day, minutes, key in windows:
-        start, end = _two_day_window(day)
+        windows = [(s['test_date'], s.get('assigned_at'), s['duration_minutes'], f'q:{pk}:{k}:{s["test_date"]}:{s["duration_minutes"]}:{s.get("assigned_at", "")}') for k,s in quiz.batch_schedules.items() if k in ids and s.get('duration_minutes')]
+    for day, assigned_at, minutes, key in windows:
+        start, end = _two_day_window(day, assigned_at)
         if start <= now < end:
             return key, minutes, end
     return None
@@ -2845,7 +2850,7 @@ def start_assessment_clock(request, kind, pk):
         return Response({'error': 'Unavailable assessment.'}, status=403)
     spec = _clock_spec(student, kind, pk, request.data.get('assignment_id'))
     if not spec:
-        return Response({'error': 'This assessment is not available in its two-day window.'}, status=400)
+        return Response({'error': 'This assessment is outside its 48-hour availability window.'}, status=400)
     key, minutes, expiry = spec
     now = timezone.now()
     clock, _ = AssessmentClock.objects.get_or_create(student=student, schedule_key=key, defaults={'deadline': min(expiry, now + timedelta(minutes=minutes))})
@@ -2867,7 +2872,7 @@ def _student_quiz_window_status(quiz, student):
         states = []
         for value in windows:
             if value.get('duration_minutes'):
-                start, end = _two_day_window(value['test_date'])
+                start, end = _two_day_window(value['test_date'], value.get('assigned_at'))
                 states.append('upcoming' if now < start else 'expired' if now >= end else 'available')
                 continue
             start = timezone.make_aware(datetime.fromisoformat(f"{value['test_date']}T{value['start_time']}"))
@@ -6874,8 +6879,14 @@ def assign_quiz_to_batches(request, quiz_id):
             day = datetime.strptime(value['test_date'], '%Y-%m-%d').date()
             if 'duration_minutes' in value:
                 new_schedule = {'test_date': day.isoformat(), 'duration_minutes': _duration(value['duration_minutes'])}
-                if day < timezone.localdate() and new_schedule != existing_schedules.get(str(batch_id)):
+                previous = existing_schedules.get(str(batch_id), {})
+                if day < timezone.localdate() and any(previous.get(key) != new_schedule[key] for key in new_schedule):
                     return Response({'error': 'Choose today or a future date for new quiz assignments.'}, status=400)
+                if all(previous.get(key) == new_schedule[key] for key in new_schedule):
+                    if previous.get('assigned_at'):
+                        new_schedule['assigned_at'] = previous['assigned_at']
+                else:
+                    new_schedule['assigned_at'] = timezone.now().isoformat()
                 validated_schedules[str(batch_id)] = new_schedule
                 continue
             start = datetime.strptime(value['start_time'][:5], '%H:%M').time()
@@ -12807,103 +12818,36 @@ def sync_missing_sessions_from_logsheet(batch, debug=False, prefer_course_logshe
         _ensure_student_session_rows(batch, new_sessions)
         return len(new_sessions)
 
-    parsed_count = len(sessions_data)
-    existing_count = len(existing_sessions)
-
-    if parsed_count <= existing_count:
-        existing_by_number = {session.session_number: session for session in existing_sessions}
-        existing_numbers = set(existing_by_number.keys())
-        new_sessions = []
-        for item in sessions_data:
-            session_number = item.get('session_number')
-            existing_session = existing_by_number.get(session_number)
-            if existing_session:
-                update_fields = []
-                if existing_session.title != item.get('title', ''):
-                    existing_session.title = item.get('title', '')
-                    update_fields.append('title')
-                if (existing_session.topics or '') != (item.get('topics', '') or ''):
-                    existing_session.topics = item.get('topics', '')
-                    update_fields.append('topics')
-                if update_fields:
-                    existing_session.save(update_fields=update_fields)
-                continue
-            session = CourseSession.objects.create(
-                batch=batch,
-                session_number=session_number,
-                title=item.get('title', ''),
-                topics=item.get('topics', ''),
-                staff_completed=False,
-                session_enabled=True
-            )
-            new_sessions.append(session)
-            existing_numbers.add(session_number)
-
-        if new_sessions:
-            _ensure_student_session_rows(batch, new_sessions)
-        return len(new_sessions)
-
+    existing_by_number = {session.session_number: session for session in existing_sessions}
     new_sessions = []
-    updated_count = 0
-
-    with transaction.atomic():
-        temp_sessions = list(CourseSession.objects.filter(batch=batch).order_by('session_number'))
-        for session in temp_sessions:
-            session.session_number = -session.id
-            session.save(update_fields=['session_number'])
-
-        unmatched_sessions = temp_sessions[:]
-        used_existing = set()
-
-        for item in sessions_data:
-            best_session = None
-            best_score = 0
-            for session in unmatched_sessions:
-                if session.id in used_existing:
-                    continue
-                score = _session_title_similarity(item.get('title', ''), session.title)
-                if score > best_score:
-                    best_score = score
-                    best_session = session
-
-            if best_session and best_score >= 0.55:
-                best_session.session_number = item.get('session_number')
-                best_session.title = item.get('title', '')
-                best_session.topics = item.get('topics', '')
-                best_session.save(update_fields=['session_number', 'title', 'topics'])
-                used_existing.add(best_session.id)
-                updated_count += 1
+    for item in sessions_data:
+        session_number = item.get('session_number')
+        existing_session = existing_by_number.get(session_number)
+        if existing_session:
+            if existing_session.staff_completed:
                 continue
-
-            session = CourseSession.objects.create(
-                batch=batch,
-                session_number=item.get('session_number'),
-                title=item.get('title', ''),
-                topics=item.get('topics', ''),
-                staff_completed=False,
-                session_enabled=True
-            )
-            new_sessions.append(session)
-
-        next_number = parsed_count + 1
-        for session in unmatched_sessions:
-            if session.id in used_existing:
-                continue
-            while CourseSession.objects.filter(batch=batch, session_number=next_number).exists():
-                next_number += 1
-            session.session_number = next_number
-            session.save(update_fields=['session_number'])
-            next_number += 1
+            update_fields = []
+            for field in ('title', 'topics'):
+                value = item.get(field, '')
+                if getattr(existing_session, field) != value:
+                    setattr(existing_session, field, value)
+                    update_fields.append(field)
+            if update_fields:
+                existing_session.save(update_fields=update_fields)
+            continue
+        session = CourseSession.objects.create(
+            batch=batch,
+            session_number=session_number,
+            title=item.get('title', ''),
+            topics=item.get('topics', ''),
+            staff_completed=False,
+            session_enabled=True,
+        )
+        existing_by_number[session_number] = session
+        new_sessions.append(session)
 
     if new_sessions:
         _ensure_student_session_rows(batch, new_sessions)
-
-    if debug:
-        print(
-            f"[SESSION_SYNC] Batch {batch.id}: added {len(new_sessions)} missing sessions, "
-            f"realigned {updated_count} existing sessions"
-        )
-
     return len(new_sessions)
 
 
@@ -13280,7 +13224,7 @@ def student_quizzes(request):
         data = []
         for quiz in quizzes:
             timed_windows = [v for k,v in quiz.batch_schedules.items() if int(k) in student_batch_ids and v.get('duration_minutes')]
-            active_window = next((v for v in timed_windows if _two_day_window(v['test_date'])[0] <= timezone.now() < _two_day_window(v['test_date'])[1]), None)
+            active_window = next((v for v in timed_windows if _two_day_window(v['test_date'], v.get('assigned_at'))[0] <= timezone.now() < _two_day_window(v['test_date'], v.get('assigned_at'))[1]), None)
             attempts = QuizAttempt.objects.filter(student=student, quiz=quiz)
             completed_attempts = attempts.filter(is_completed=True)
             best_score = attempts.filter(is_completed=True).order_by('-percentage').first()
@@ -13628,7 +13572,7 @@ def student_assigned_tests(request):
 
     def test_status(assignment):
         if assignment.duration_minutes:
-            start, end = _two_day_window(assignment.test_date)
+            start, end = _two_day_window(assignment.test_date, assignment.assigned_date)
             return 'Upcoming' if timezone.now() < start else 'Expired' if timezone.now() >= end else 'Active'
         test = assignment.test
         scheduled_date = assignment.test_date or test.test_date
@@ -13755,7 +13699,7 @@ def student_take_test(request, test_id):
 
         def assignment_is_open(assignment):
             if assignment.duration_minutes:
-                start, end = _two_day_window(assignment.test_date)
+                start, end = _two_day_window(assignment.test_date, assignment.assigned_date)
                 return start <= timezone.now() < end
             scheduled_date = assignment.test_date or test.test_date
             if scheduled_date and scheduled_date != today:

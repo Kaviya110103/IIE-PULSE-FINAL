@@ -285,7 +285,7 @@ function StudentNav() {
       <NavItem to="/student/challenge" icon="fa-bolt" label="Daily Activity" dot={unread} />
       <NavGroup icon="fa-flask" label="Tests & Quizzes">
         <SubLink to="/student/tests" label="Upcoming Tests" />
-        <SubLink to="/student/quiz" label="Excel Quizzes" />
+        <SubLink to="/student/quiz" label="Quizzes" />
       </NavGroup>
       <NavItem to="/student/materials" icon="fa-book" label="Study Materials" />
       <NavGroup icon="fa-calendar-plus" label="Leave Request">

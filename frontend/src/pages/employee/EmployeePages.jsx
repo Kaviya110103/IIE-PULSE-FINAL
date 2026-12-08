@@ -5203,6 +5203,7 @@ export function ViewTests() {
   const [assignmentSchedules, setAssignmentSchedules] = useState({})
   const [hoveredAssignmentBatchId, setHoveredAssignmentBatchId] = useState(null)
   const [showAssignModal, setShowAssignModal] = useState(false)
+  const [assignmentMode, setAssignmentMode] = useState('assign')
   const [selectedTest, setSelectedTest] = useState(null)
   const [deleteId, setDeleteId] = useState(null)  // Add state for delete confirmation
   const [viewAssignedTest, setViewAssignedTest] = useState(null)
@@ -5281,8 +5282,9 @@ export function ViewTests() {
     ))
   }
 
-  const openAssignmentModal = (test) => {
+  const openAssignmentModal = (test, mode = 'assign') => {
     const currentAssignments = test.assigned_batch_details || []
+    setAssignmentMode(mode)
     setSelectedTest(test)
     setSelectedBatchIds(currentAssignments.map(item => String(item.id)))
     setAssignmentSchedules(Object.fromEntries(currentAssignments.map(item => [String(item.id), {
@@ -5344,6 +5346,11 @@ export function ViewTests() {
     if (!test) return false
     return test.creation_method === 'upload' || !!test.question_paper_url || !!test.question_paper
   }
+  const assignmentModalBatches = assignmentMode === 'manage'
+    ? (selectedTest?.assigned_batch_details || []).map(item => ({
+        ...batches.find(batch => String(batch.id) === String(item.id)), ...item,
+      }))
+    : batches
 
   const deleteTest = async () => {
     if (!deleteId) return
@@ -5433,7 +5440,7 @@ export function ViewTests() {
                     </td>
                     <td style={{ fontSize: 12 }}>{new Date(test.created_at).toLocaleDateString('en-IN')}</td>
                     <td style={{ textAlign: 'center' }}>
-                      {(test.assigned_batch_details || []).length ? <button className="employee-btn employee-btn-sm employee-btn-ghost" onClick={() => openAssignmentModal(test)}><i className="fas fa-list-check" /> Manage ({test.assigned_batch_details.length})</button> : <Badge text="Not assigned" variant="warning" />}
+                      {(test.assigned_batch_details || []).length ? <button className="employee-btn employee-btn-sm employee-btn-ghost" onClick={() => openAssignmentModal(test, 'manage')}><i className="fas fa-list-check" /> Manage ({test.assigned_batch_details.length})</button> : <Badge text="Not assigned" variant="warning" />}
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: 8 }}>
@@ -5470,7 +5477,7 @@ export function ViewTests() {
 
       {/* Assign Test Modal */}
       {showAssignModal && (
-        <Modal open onClose={() => setShowAssignModal(false)} title="Assign Test to Batch" size="md">
+        <Modal open onClose={() => setShowAssignModal(false)} title={assignmentMode === 'manage' ? 'Manage Assigned Batches' : 'Assign Test to Batch'} size="md">
           <div className="employee-fg">
             <label className="employee-label">Test: <strong>{selectedTest?.title}</strong></label>
             {selectedTest?.question_count === 0 && !isUploadedPaperTest(selectedTest) && (
@@ -5485,11 +5492,11 @@ export function ViewTests() {
             )}
           </div>
           <div className="employee-fg">
-            <label className="employee-label">Select Batches <span className="employee-req">*</span></label>
+            <label className="employee-label">{assignmentMode === 'manage' ? 'Assigned Batches' : 'Select Batches'}</label>
             <div style={{ border: `1px solid ${T.border}`, borderRadius: 8, padding: 10, maxHeight: 260, overflowY: 'auto', background: '#fff' }}>
-              {batches.length === 0 ? (
+              {assignmentModalBatches.length === 0 ? (
                 <div style={{ color: T.slate, fontSize: 13 }}>No batches found.</div>
-              ) : batches.map(batch => {
+              ) : assignmentModalBatches.map(batch => {
                 const batchId = String(batch.id)
                 const isSelected = selectedBatchIds.includes(batchId)
                 const schedule = assignmentSchedules[batchId] || {}
@@ -5500,14 +5507,15 @@ export function ViewTests() {
                     <span style={{ fontWeight: 700 }}>{getBatchDisplayName(batch)}</span>
                     <span style={{ color: T.slate, fontSize: 12 }}>{batch.course_name_display || batch.course_name || ''}</span>
                   </label>
-                  {isSelected && hoveredAssignmentBatchId === batchId && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10, padding: '10px 0 2px 28px' }}>
+                  {assignmentMode === 'assign' && isSelected && hoveredAssignmentBatchId === batchId && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10, padding: '10px 0 2px 28px' }}>
                     <div><label className="employee-hint">Date</label><input type="date" min={toLocalDateInputValue(new Date())} className="employee-input" value={schedule.test_date || ''} onChange={e => setAssignmentSchedules(prev => ({ ...prev, [batchId]: { ...schedule, test_date: e.target.value } }))} /></div>
                     <label className="employee-hint">Duration (minutes)<input type="number" min="1" max="2880" className="employee-input" value={schedule.duration_minutes ?? ''} onChange={e => setAssignmentSchedules(prev => ({ ...prev, [batchId]: { ...schedule, duration_minutes: e.target.value } }))} /></label>
-                    <small className="employee-hint" style={{gridColumn:'1 / -1'}}>This test expires two days after the selected date begins. The timer starts when the student opens the test.</small>
+                    <small className="employee-hint" style={{gridColumn:'1 / -1'}}>This test expires 48 hours after assignment or the selected date begins, whichever is later. The timer starts when the student opens the test.</small>
                   </div>}
                 </div>
               })}
             </div>
+            {assignmentMode === 'manage' && <small className="employee-hint">Untick a batch to remove this test, then save.</small>}
             <small className="employee-hint">{selectedBatchIds.length} batch(es) selected</small>
           </div>
           <div style={{ display: 'flex', gap: 12, justifyContent: 'flex-end', marginTop: 8 }}>
@@ -5517,13 +5525,13 @@ export function ViewTests() {
               onClick={assignTest}
               disabled={!isUploadedPaperTest(selectedTest) && selectedTest?.question_count === 0}
             >
-              Save Assignments
+              {assignmentMode === 'manage' ? 'Save Changes' : 'Save Assignments'}
             </button>
           </div>
         </Modal>
       )}
 
-      {viewAssignedTest && <Modal open onClose={() => setViewAssignedTest(null)} title="Assigned Batches" size="md"><div style={{ display: 'grid', gap: 10 }}>{(viewAssignedTest.assigned_batch_details || []).map(batch => <div key={batch.id} style={{ padding: '12px 14px', border: `1px solid ${T.border}`, borderRadius: 10 }}><strong>{getBatchDisplayName(batch)}</strong><div className="employee-hint">Assigned: {batch.assigned_at ? new Date(batch.assigned_at).toLocaleDateString('en-IN') : '-'}</div><div className="employee-hint">{batch.test_date} · {batch.duration_minutes ? `${batch.duration_minutes} minutes · Available for two days` : `${batch.start_time || '-'} - ${batch.end_time || '-'}`}</div></div>)}</div></Modal>}
+      {viewAssignedTest && <Modal open onClose={() => setViewAssignedTest(null)} title="Assigned Batches" size="md"><div style={{ display: 'grid', gap: 10 }}>{(viewAssignedTest.assigned_batch_details || []).map(batch => <div key={batch.id} style={{ padding: '12px 14px', border: `1px solid ${T.border}`, borderRadius: 10 }}><strong>{getBatchDisplayName(batch)}</strong><div className="employee-hint">Assigned: {batch.assigned_at ? new Date(batch.assigned_at).toLocaleString('en-IN') : '-'}</div><div className="employee-hint">{batch.test_date} · {batch.duration_minutes ? `${batch.duration_minutes} minutes · Available for 48 hours` : `${batch.start_time || '-'} - ${batch.end_time || '-'}`}</div></div>)}</div></Modal>}
       {showAssignmentSummary && <Modal open onClose={() => setShowAssignmentSummary(false)} title="Test Assignment Details" size="lg">{assignmentSummaryRows.length ? <div style={{ overflowX: 'auto' }}><table className="employee-table" style={{ minWidth: 600 }}><thead><tr><th>Test</th><th>Batch</th><th>Assigned Date</th></tr></thead><tbody>{assignmentSummaryRows.map((item, index) => <tr key={`${item.testId}-${item.id}-${index}`}><td>{item.testTitle}</td><td>{getBatchDisplayName(item)}</td><td>{item.assigned_at ? new Date(item.assigned_at).toLocaleString('en-IN') : '-'}</td></tr>)}</tbody></table></div> : <Empty msg="No test assignments found for this month" icon="fa-share-alt" />}</Modal>}
 
       {/* Delete Confirmation Modal */}
@@ -6304,7 +6312,7 @@ export function ManageQuizzes() {
                           className="employee-btn employee-btn-sm employee-btn-primary"
                           onClick={() => openBatchAssignment(quiz)}
                         >
-                          <i className="fas fa-layer-group" /> Assign Batches
+                          <i className="fas fa-layer-group" /> Assign
                         </button>}
                         {isAdminQuiz && <button
                           className={`employee-btn employee-btn-sm ${quiz.is_published ? 'employee-btn-warning' : 'employee-btn-teal'}`}
@@ -6364,7 +6372,7 @@ export function ManageQuizzes() {
                 </label>
                 {checked && <div style={{ display: 'grid', gap: 8, marginTop: 12 }}>
                   {[['test_date','Date','date'],['duration_minutes','Duration (minutes)','number']].map(([key,label,type]) => <label key={key} className="employee-label">{label}<input className="employee-input" type={type} min={type==='number'?1:toLocalDateInputValue(new Date())} max={type==='number'?2880:undefined} value={batchSchedules[batchId]?.[key] ?? ''} onChange={e => setBatchSchedules(prev=>({...prev,[batchId]:{...prev[batchId],[key]:e.target.value}}))}/></label>)}
-                  <small>This quiz expires two days after the assigned date begins. The timer starts when the student begins the quiz.</small>
+                  <small>This quiz expires 48 hours after assignment or the selected date begins, whichever is later. The timer starts when the student begins the quiz.</small>
                 </div>}
                 </div>
               )
@@ -6373,7 +6381,7 @@ export function ManageQuizzes() {
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 18 }}>
             <button className="employee-btn employee-btn-ghost" onClick={() => setAssignQuiz(null)}>Cancel</button>
             <button className="employee-btn employee-btn-primary" onClick={saveBatchAssignment} disabled={assigning}>
-              {assigning ? 'Assigning...' : `Assign to ${selectedBatchIds.length} Batch${selectedBatchIds.length === 1 ? '' : 'es'}`}
+              {assigning ? 'Assigning...' : 'Assign'}
             </button>
           </div>
         </Modal>
