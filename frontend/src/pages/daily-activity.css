@@ -51,6 +51,15 @@
 .student-activity fieldset label:has(:checked) { border-color: #478b72; background: #478b721c; }
 .student-activity input[type=radio] { width: auto; accent-color: #35765f; }
 .student-activity button:disabled { opacity: .6; cursor: default; }
+.student-activity .activity-duration { display: grid; gap: 6px; font-size: 13px; font-weight: 600; }
+.student-activity .activity-duration select { min-height: 38px; padding: 6px 10px; border: 1px solid #779283; border-radius: 5px; background: #fff; color: #1f2937; }
+.student-activity .activity-timer { width: fit-content; padding: 8px 12px; border: 1px solid #779283; border-radius: 5px; color: #183d30; font-weight: 700; font-variant-numeric: tabular-nums; }
+.student-activity .activity-challenge-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 12px 0 18px; }
+.student-activity .activity-challenge-heading > div { min-width: 0; flex: 1 1 180px; }
+.student-activity .activity-challenge-heading h2 { margin: 0 0 4px; }
+.student-activity .activity-challenge-heading .activity-timer { flex: none; margin: 0 0 0 auto; white-space: nowrap; }
+.student-activity .activity-result-actions { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+.student-activity .activity-retake-setup { display: grid; gap: 10px; width: 100%; padding-top: 10px; border-top: 1px solid #8885; }
 @media (max-width: 640px) {
   .student-activity { padding: 12px; }
   .student-activity nav { display: grid; }

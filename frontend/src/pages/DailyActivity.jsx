@@ -5,6 +5,7 @@ import './daily-activity.css'
 const categories = ['Aptitude', 'Grammar', 'Behaviour']
 const csvHeader = 'Questions,Option A,Option B,Option C,Option D,Correct Answer,Explaination'
 const date = value => new Date(value).toLocaleDateString('en-IN')
+const durations = [10, 15, 20, 25, 30]
 const errorText = err => {
   const body = err.response?.data
   return (Array.isArray(body) ? body.join(' ') : body?.detail) || 'Unable to complete this request. Please try again.'
@@ -16,6 +17,9 @@ export default function DailyActivity({ staff = false }) {
   const [unread, setUnread] = useState([])
   const [active, setActive] = useState(null)
   const [answers, setAnswers] = useState([])
+  const [durationById, setDurationById] = useState({})
+  const [retakeSelection, setRetakeSelection] = useState(null)
+  const [secondsLeft, setSecondsLeft] = useState(0)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const locked = useRef(false)
@@ -33,11 +37,36 @@ export default function DailyActivity({ staff = false }) {
     try { await fn() } catch (err) { setMessage(errorText(err)) }
     finally { locked.current = false; setBusy(false) }
   }
-  const open = async row => {
-    const detail = (await api.get('/daily-activity/' + row.id + '/')).data
+  const open = async (row, attemptId) => {
+    const detail = (await api.get('/daily-activity/' + row.id + '/', { params: attemptId ? { attempt_id: attemptId } : {} })).data
     setActive({ ...detail, id: row.id, category: row.category })
-    setAnswers(Array(detail.questions.length).fill(null))
+    setAnswers(detail.answers || Array(detail.questions.length).fill(-1))
   }
+  const begin = row => run(async () => {
+    if (!row.deadline) await api.post('/daily-activity/' + row.id + '/start/', { duration_minutes: Number(durationById[row.id]), retake: Boolean(row.attempt_id) })
+    if (row.attempt_id) {
+      setRetakeSelection(null)
+      setDurationById(prev => ({ ...prev, [row.id]: '' }))
+    }
+    await open(row)
+    await refresh()
+  })
+  useEffect(() => {
+    if (!active?.deadline || active.completed) return
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((new Date(active.deadline).getTime() - Date.now()) / 1000))
+      setSecondsLeft(remaining)
+      if (remaining === 0) {
+        setActive(null)
+        setTab('Results')
+        refresh().catch(err => setMessage(errorText(err)))
+        setMessage('Time is up. Your challenge was completed automatically.')
+      }
+    }
+    tick()
+    const timer = setInterval(tick, 1000)
+    return () => clearInterval(timer)
+  }, [active?.deadline, active?.completed])
   const upload = event => {
     event.preventDefault()
     const form = event.currentTarget
@@ -116,28 +145,50 @@ export default function DailyActivity({ staff = false }) {
         </dialog>}
       </section> : active ? <section>
         <button disabled={busy} onClick={() => setActive(null)}><i className="fas fa-arrow-left" /> Back</button>
-        <h2>{active.title}</h2><p>{active.category}</p>
+        <div className="activity-challenge-heading"><div><h2>{active.title}</h2><p>{active.category}</p></div>
+          {!active.completed && <p className="activity-timer" role="timer"><i className="fas fa-clock" /> Time left: {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')}</p>}
+        </div>
         {active.questions.map((q, i) => <fieldset key={i}><legend>{i + 1}. {q.question}</legend>
           {active.completed ? <>
             <strong className={q.selected === q.correct ? 'activity-correct' : 'activity-incorrect'}>{q.selected === q.correct ? 'Correct' : 'Incorrect'}</strong>
-            <p>Your answer: {q.options[q.selected]}</p><p>Correct answer: {q.options[q.correct]}</p><p>{q.explanation}</p>
-          </> : q.options.map((option, j) => <label key={j}><input type="radio" name={'q' + i} checked={answers[i] === j} disabled={busy} onChange={() => setAnswers(prev => prev.map((v, k) => k === i ? j : v))} /> {option}</label>)}
+            <p>Your answer: {q.selected < 0 ? 'Not answered' : q.options[q.selected]}</p><p>Correct answer: {q.options[q.correct]}</p><p>{q.explanation}</p>
+          </> : q.options.map((option, j) => <label key={j}><input type="radio" name={'q' + i} checked={answers[i] === j} disabled={busy} onChange={() => {
+            const next = answers.map((v, k) => k === i ? j : v)
+            setAnswers(next)
+            api.patch('/daily-activity/' + active.id + '/', { answers: next }).catch(() => {})
+          }} /> {option}</label>)}
         </fieldset>)}
-        {!active.completed && <button disabled={busy || answers.includes(null)} onClick={submit}>Submit challenge</button>}
+        {!active.completed && <button disabled={busy || answers.includes(-1)} onClick={submit}>Submit challenge</button>}
       </section> : !staff && tab === 'Results' ? <section><h2>Results</h2>
         {!data.results.length && <p>No challenges attempted yet.</p>}
-        <div className="activity-card-grid">{data.results.map(r => <article key={r.id}>
+        <div className="activity-card-grid">{data.results.map(r => <article key={r.attempt_id}>
           <strong>{r.title}</strong>
-          <span>{r.category} · {date(r.date)}</span>
+          <span>{r.category} · {date(r.date)} · Attempt {r.attempt_number}</span>
           <span>Marks: <b>{r.score}/{r.total}</b> · {r.total} questions</span>
           <span><b className="activity-correct">{r.score} correct</b> · <b className="activity-incorrect">{r.total - r.score} incorrect</b></span>
-          <button disabled={busy} onClick={() => run(() => open(r))}>View result</button>
+          {r.auto_submitted && <span>Time expired</span>}
+          <div className="activity-result-actions"><button disabled={busy} onClick={() => run(() => open(r, r.attempt_id))}>View result</button>
+            {r.can_retake && <button disabled={busy} onClick={() => { setDurationById(prev => ({ ...prev, [r.id]: '' })); setRetakeSelection(r.attempt_id) }}>Retake</button>}
+            {r.in_progress && <button disabled={busy} onClick={() => begin(r)}>Continue Challenge</button>}
+          </div>
+          {r.can_retake && retakeSelection === r.attempt_id && <div className="activity-retake-setup"><label className="activity-duration">Choose retake duration
+              <select aria-label={'Retake duration for ' + r.title} value={durationById[r.id] || ''} onChange={e => setDurationById(prev => ({ ...prev, [r.id]: e.target.value }))}>
+                <option value="">Select duration</option>{durations.map(value => <option key={value} value={value}>{value} minutes</option>)}
+              </select></label>
+            <div className="activity-result-actions"><button disabled={busy || !durationById[r.id]} onClick={() => begin(r)}>Start Retake</button>
+              <button disabled={busy} onClick={() => setRetakeSelection(null)}>Cancel</button></div>
+          </div>}
         </article>)}</div>
       </section> : <section><h2>{staff ? 'Published challenges' : tab}</h2>
         {!visibleChallenges.length && <p>{staff ? 'No challenges published yet.' : 'No pending challenges.'}</p>}
         <div className="activity-card-grid">{visibleChallenges.map(c => <article key={c.id}><strong>{c.title}</strong>
           <span><i className="fas fa-user" /> {c.uploader}</span><span>{date(c.uploaded_at)} · {c.total} questions</span>
-          {!staff && <><span className="activity-status">Pending</span><button disabled={busy} onClick={() => run(() => open(c))}>Start Challenge</button></>}
+          {!staff && <><span className="activity-status">{c.deadline ? 'In progress' : 'Pending'}</span>
+            {!c.deadline && <label className="activity-duration">Duration
+              <select aria-label={'Duration for ' + c.title} value={durationById[c.id] || ''} onChange={e => setDurationById(prev => ({ ...prev, [c.id]: e.target.value }))}>
+                <option value="">Select duration</option>{durations.map(value => <option key={value} value={value}>{value} minutes</option>)}
+              </select></label>}
+            <button disabled={busy || (!c.deadline && !durationById[c.id])} onClick={() => begin(c)}>{c.deadline ? 'Continue Challenge' : 'Start Challenge'}</button></>}
         </article>)}</div></section>}
     </>}
   </main>

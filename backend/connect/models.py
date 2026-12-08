@@ -1104,6 +1104,22 @@ class DailyActivityAttempt(models.Model):
     cycle_start = models.DateField()
     answers = models.JSONField()
     score = models.PositiveIntegerField()
+    auto_submitted = models.BooleanField(default=False)
+    attempt_number = models.PositiveIntegerField(default=1)
+    duration_minutes = models.PositiveSmallIntegerField(default=10)
+
+    class Meta:
+        unique_together = [('student', 'challenge', 'attempt_number')]
+
+
+class DailyActivityRun(models.Model):
+    challenge = models.ForeignKey(DailyActivityChallenge, on_delete=models.PROTECT)
+    student = models.ForeignKey(Students, on_delete=models.CASCADE)
+    started_at = models.DateTimeField(default=timezone.now)
+    deadline = models.DateTimeField()
+    duration_minutes = models.PositiveSmallIntegerField()
+    answers = models.JSONField(default=list)
+    attempt_number = models.PositiveIntegerField(default=1)
 
     class Meta:
         unique_together = [('student', 'challenge')]

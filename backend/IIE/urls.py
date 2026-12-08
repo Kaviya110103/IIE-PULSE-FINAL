@@ -47,6 +47,7 @@ urlpatterns = [
     path('api/assessments/<str:kind>/<int:pk>/start/', v.start_assessment_clock),
     path('api/daily-activity/inbox/', daily_activity.activity_inbox),
     path('api/daily-activity/<int:pk>/', daily_activity.challenge_detail),
+    path('api/daily-activity/<int:pk>/start/', daily_activity.start_challenge),
     path('api/student/challenge/sessions/', v.student_challenge_sessions),
     path('api/student/challenge/today/', v.student_challenge_today),
     path('api/student/challenge/day/<int:day_id>/submit/', v.student_challenge_submit_day),

@@ -3550,7 +3550,7 @@ export function StudentTests() {
                       <span><i className="fas fa-user-tie" style={{ marginRight: 6 }} />{test.trainer || 'Trainer'}</span>
                       <span><i className="far fa-calendar-alt" style={{ marginRight: 6 }} />{test.test_date || 'Date not set'} {test.start_time ? `- ${test.start_time}${test.end_time ? ` to ${test.end_time}` : ''}` : ''}</span>
                       <span><i className="far fa-clock" style={{ marginRight: 6 }} />{test.duration_minutes || 0} minutes</span>
-                      {test.two_day_window && <small>This test is available for two days from the assigned date. Submit before your timer or the availability window ends, whichever comes first.</small>}
+                      {test.two_day_window && <small>This test is available for 48 hours from assignment or the selected date, whichever is later. Submit before your timer or the availability window ends.</small>}
                     </div>
                     <button
                       className="student-btn student-btn-primary"
@@ -4057,7 +4057,7 @@ function TakeTestComponent({ test, onDone }) {
 
 
 
-// ── STUDENT QUIZ LIST (Excel Quizzes) ─────────────────────────────────────
+// Student quiz list
 export function StudentQuizList() {
   const [quizzes, setQuizzes] = useState([])
   const [completedQuizzes, setCompletedQuizzes] = useState([])
@@ -4117,7 +4117,7 @@ export function StudentQuizList() {
   return (
     <div className="student-root">
       <StudentStyles />
-      <StudentPageHeader title="📝 Excel Quizzes" sub="Attempt your assigned quizzes" />
+      <StudentPageHeader title="📝 Quizzes" sub="Attempt your assigned quizzes" />
       {loading ? <StudentSpin /> : error ? (
         <div className="student-card">
           <StudentEmpty msg={error} icon="fa-triangle-exclamation" />
@@ -4145,7 +4145,7 @@ export function StudentQuizList() {
                       </div>
                       {q.user_attempts > 0 && q.best_score && <div className="student-alert-info" style={{ marginBottom: 12, padding: '6px 12px' }}><i className="fas fa-star" /> Best Score: {q.best_score}%</div>}
                       {(q.start_date || q.end_date) && <div style={{ fontSize: 12, marginBottom: 8 }}>{q.start_date ? new Date(q.start_date).toLocaleString('en-IN') : ''} {q.end_date ? `- ${new Date(q.end_date).toLocaleString('en-IN')}` : ''}</div>}
-                      {Object.entries(q.batch_schedules || {}).map(([id, schedule]) => <div key={id} style={{ fontSize: 12, marginBottom: 8 }}>{schedule.test_date} · {schedule.duration_minutes ? `${schedule.duration_minutes} minutes. This quiz is available for two days from the assigned date. Submit before your timer or the availability window ends, whichever comes first.` : `${schedule.start_time} - ${schedule.end_time}`}</div>)}
+                      {Object.entries(q.batch_schedules || {}).map(([id, schedule]) => <div key={id} style={{ fontSize: 12, marginBottom: 8 }}>{schedule.test_date} · {schedule.duration_minutes ? `${schedule.duration_minutes} minutes. Available for 48 hours from assignment or the selected date, whichever is later. Submit before your timer or the availability window ends.` : `${schedule.start_time} - ${schedule.end_time}`}</div>)}
                       <button className="student-btn student-btn-primary" style={{ width: 'auto', padding: '8px 13px' }} disabled={q.status === 'upcoming' || q.status === 'expired'} onClick={() => setActiveQuiz(q)}>{q.status === 'upcoming' ? 'Upcoming' : q.status === 'expired' ? 'Expired' : q.user_attempts > 0 ? '🔄 Retake Quiz' : '▶️ Start Quiz'}</button>
                     </div>
                   </div>
