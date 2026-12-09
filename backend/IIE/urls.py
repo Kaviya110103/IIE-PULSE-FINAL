@@ -240,6 +240,8 @@ urlpatterns = [
     path('api/doubts/staff/', v.get_staff_doubts_detail),
     path('api/notifications/', v.get_student_notifications),
     path('api/notifications/student/', v.get_student_notifications),
+    path('api/notifications/push-token/', v.student_push_token),
+    path('api/notifications/public-push-token/', v.public_push_token),
     path('api/notifications/read-all/', v.mark_all_notifications_read),
     path('api/notifications/<int:notif_id>/read/', v.mark_notification_read),
 

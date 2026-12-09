@@ -11,6 +11,7 @@ import {
   submitReferral,
 } from "@/services/api";
 import api from "@/services/api";
+import { unregisterPublicPushNotifications, unregisterStudentPushNotifications } from "@/services/pushNotifications";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Ionicons } from "@expo/vector-icons";
 import { Picker } from "@react-native-picker/picker";
@@ -593,11 +594,13 @@ export default function WelcomeScreen() {
       const token = await AsyncStorage.getItem("access_token");
       const refresh = await AsyncStorage.getItem("refresh_token");
       if (token) {
+        await unregisterStudentPushNotifications();
         await api.post("auth/logout/", { refresh });
       } else {
         const guestRaw = await AsyncStorage.getItem("guest_session");
         const guest = guestRaw ? JSON.parse(guestRaw) : null;
         if (guest?.username) {
+          if (guest.public_session) await unregisterPublicPushNotifications(guest.public_session);
           await api.post("public-users/logout/", { username: guest.username });
         }
       }
@@ -2226,6 +2229,7 @@ type PracticeQuizItem = {
   id: number;
   title: string;
   description?: string;
+  completed?: boolean;
   total_questions: number;
   duration_minutes: number;
   passing_marks: number;
@@ -2244,11 +2248,14 @@ function PracticeModule() {
   const [quizzes, setQuizzes] = useState<PracticeQuizItem[]>([]);
   const [error, setError] = useState("");
 
-  const loadPracticeQuizzes = async () => {
-    setLoading(true);
+  const loadPracticeQuizzes = async (silent = false) => {
+    if (!silent) setLoading(true);
     setError("");
     try {
-      const response = await api.get("/quiz/practice/");
+      const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null");
+      const response = await api.get("/quiz/practice/", {
+        params: guest?.public_session ? { public_session: guest.public_session } : {},
+      });
       setQuizzes(response.data?.results || []);
     } catch (err: any) {
       setError(err?.response?.data?.error || "Skillset quizzes not loaded.");
@@ -2257,9 +2264,11 @@ function PracticeModule() {
     }
   };
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     loadPracticeQuizzes();
-  }, []);
+    const refresh = setInterval(() => loadPracticeQuizzes(true), 300000);
+    return () => clearInterval(refresh);
+  }, []));
 
   return (
     <ModulePanel title="Skillset" icon="clipboard-outline">
@@ -2278,12 +2287,12 @@ function PracticeModule() {
             <View style={styles.practiceHeroCopy}>
               <ThemedText style={styles.practiceHeroTitle}>Skillset Hub</ThemedText>
               <ThemedText style={styles.practiceHeroText}>
-                Choose a skillset quiz and get instant answer feedback.
+                Attend 30-question challenges and review your results.
               </ThemedText>
             </View>
             <View style={styles.practiceHeroCount}>
               <ThemedText style={styles.practiceHeroCountValue}>{quizzes.length}</ThemedText>
-              <ThemedText style={styles.practiceHeroCountLabel}>Tests</ThemedText>
+              <ThemedText style={styles.practiceHeroCountLabel}>Challenges</ThemedText>
             </View>
           </View>
 
@@ -2302,7 +2311,7 @@ function PracticeModule() {
                         <ThemedText style={styles.practiceCategory}>{quiz.category}</ThemedText>
                       )}
                       <ThemedText style={[styles.practiceStatus, available ? styles.practiceStatusReady : styles.practiceStatusLocked]}>
-                        {available ? "Ready" : (quiz.status || "closed")}
+                        {available ? quiz.completed ? "Completed" : "Ready" : "Locked"}
                       </ThemedText>
                     </View>
                   </View>
@@ -2338,7 +2347,7 @@ function PracticeModule() {
                   }
                 >
                   <ThemedText style={styles.practiceStartText}>
-                    {available ? "Start Skillset" : "Not Available"}
+                    {available ? quiz.completed ? "Retake Challenge" : "Start Challenge" : "Complete Previous Challenge"}
                   </ThemedText>
                   <View style={styles.practiceStartIcon}>
                     <Ionicons name={available ? "arrow-forward" : "lock-closed-outline"} size={18} color="#5523D2" />

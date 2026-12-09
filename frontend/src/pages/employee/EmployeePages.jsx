@@ -5201,6 +5201,7 @@ export function ViewTests() {
   const [batches, setBatches] = useState([])
   const [selectedBatchIds, setSelectedBatchIds] = useState([])
   const [assignmentSchedules, setAssignmentSchedules] = useState({})
+  const [editedAssignmentBatchIds, setEditedAssignmentBatchIds] = useState([])
   const [hoveredAssignmentBatchId, setHoveredAssignmentBatchId] = useState(null)
   const [showAssignModal, setShowAssignModal] = useState(false)
   const [assignmentMode, setAssignmentMode] = useState('assign')
@@ -5286,6 +5287,7 @@ export function ViewTests() {
     const currentAssignments = test.assigned_batch_details || []
     setAssignmentMode(mode)
     setSelectedTest(test)
+    setEditedAssignmentBatchIds([])
     setSelectedBatchIds(currentAssignments.map(item => String(item.id)))
     setAssignmentSchedules(Object.fromEntries(currentAssignments.map(item => [String(item.id), {
       test_date: item.test_date || test.test_date || '',
@@ -5308,12 +5310,7 @@ export function ViewTests() {
       return
     }
     const existing = new Map((selectedTest.assigned_batch_details || []).map(item => [String(item.id), item]))
-    const changedIds = selectedBatchIds.filter(id => {
-      const previous = existing.get(id)
-      if (!previous) return true
-      return assignmentSchedules[id]?.test_date !== previous.test_date ||
-        Number(assignmentSchedules[id]?.duration_minutes) !== Number(previous.duration_minutes || parseInt(assignmentDuration(previous)) || selectedTest.duration_minutes || 30)
-    })
+    const changedIds = selectedBatchIds.filter(id => !existing.has(id) || editedAssignmentBatchIds.includes(id))
     if (changedIds.some(id => !assignmentSchedules[id]?.test_date || !(Number(assignmentSchedules[id]?.duration_minutes) > 0))) {
       toast.error('Choose a date and duration for every selected batch')
       return
@@ -5326,7 +5323,7 @@ export function ViewTests() {
       await api.post('/assigned-tests/', {
         test: selectedTest.id,
         batch_ids: selectedBatchIds,
-        batch_schedules: Object.fromEntries(selectedBatchIds.map(id => [id, assignmentSchedules[id]])),
+        batch_schedules: Object.fromEntries(changedIds.map(id => [id, assignmentSchedules[id]])),
         replace_assignments: true,
       })
       toast.success(selectedBatchIds.length
@@ -5336,6 +5333,7 @@ export function ViewTests() {
       setSelectedTest(null)
       setSelectedBatchIds([])
       setAssignmentSchedules({})
+      setEditedAssignmentBatchIds([])
       loadTests(filters)
     } catch (err) {
       toast.error(err.response?.data?.error || 'Failed to assign test')
@@ -5508,8 +5506,8 @@ export function ViewTests() {
                     <span style={{ color: T.slate, fontSize: 12 }}>{batch.course_name_display || batch.course_name || ''}</span>
                   </label>
                   {assignmentMode === 'assign' && isSelected && hoveredAssignmentBatchId === batchId && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10, padding: '10px 0 2px 28px' }}>
-                    <div><label className="employee-hint">Date</label><input type="date" min={toLocalDateInputValue(new Date())} className="employee-input" value={schedule.test_date || ''} onChange={e => setAssignmentSchedules(prev => ({ ...prev, [batchId]: { ...schedule, test_date: e.target.value } }))} /></div>
-                    <label className="employee-hint">Duration (minutes)<input type="number" min="1" max="2880" className="employee-input" value={schedule.duration_minutes ?? ''} onChange={e => setAssignmentSchedules(prev => ({ ...prev, [batchId]: { ...schedule, duration_minutes: e.target.value } }))} /></label>
+                    <div><label className="employee-hint">Date</label><input type="date" min={toLocalDateInputValue(new Date())} className="employee-input" value={schedule.test_date || ''} onChange={e => { setAssignmentSchedules(prev => ({ ...prev, [batchId]: { ...prev[batchId], test_date: e.target.value } })); setEditedAssignmentBatchIds(prev => prev.includes(batchId) ? prev : [...prev, batchId]) }} /></div>
+                    <label className="employee-hint">Duration (minutes)<input type="number" min="1" max="2880" className="employee-input" value={schedule.duration_minutes ?? ''} onChange={e => { setAssignmentSchedules(prev => ({ ...prev, [batchId]: { ...prev[batchId], duration_minutes: e.target.value } })); setEditedAssignmentBatchIds(prev => prev.includes(batchId) ? prev : [...prev, batchId]) }} /></label>
                     <small className="employee-hint" style={{gridColumn:'1 / -1'}}>This test expires 48 hours after assignment or the selected date begins, whichever is later. The timer starts when the student opens the test.</small>
                   </div>}
                 </div>
@@ -6009,7 +6007,7 @@ export function UploadQuiz() {
   const navigate = useNavigate()
   const location = useLocation()
   const isAdminQuiz = location.pathname.startsWith('/admin')
-  const [form, setForm] = useState({ title: '', description: '', duration_minutes: 30, passing_marks: 35, difficulty: 'medium', audience: 'students' })
+  const [form, setForm] = useState({ title: '', description: '', duration_minutes: 30, passing_marks: 35, difficulty: 'medium', audience: 'both' })
   const [file, setFile] = useState(null)
   const [saving, setSaving] = useState(false)
 
@@ -6030,9 +6028,9 @@ export function UploadQuiz() {
       fd.append('source_file', file)
       const res = await api.post('/quiz/upload/', fd)
       toast.success(res.data?.message || 'Quiz uploaded successfully!')
-      setForm({ title: '', description: '', duration_minutes: 30, passing_marks: 35, difficulty: 'medium', audience: 'students' })
+      setForm({ title: '', description: '', duration_minutes: 30, passing_marks: 35, difficulty: 'medium', audience: 'both' })
       setFile(null)
-      navigate(location.pathname.startsWith('/admin') ? '/admin/quiz' : '/employee/quiz')
+      navigate(location.pathname.startsWith('/admin') ? '/admin/quiz?tab=manage' : '/employee/quiz')
     } catch (err) { toast.error(err.response?.data?.error || 'Upload failed') }
     finally { setSaving(false) }
   }
@@ -6070,7 +6068,7 @@ export function UploadQuiz() {
               <div className="employee-fg"><label className="employee-label">Duration (minutes)</label><input type="number" className="employee-input" value={form.duration_minutes} onChange={e => setForm({ ...form, duration_minutes: parseInt(e.target.value) })} /></div>
               <div className="employee-fg"><label className="employee-label">Passing Marks (%)</label><input type="number" className="employee-input" value={form.passing_marks} onChange={e => setForm({ ...form, passing_marks: parseInt(e.target.value) })} /></div>
             </div>
-            <div className="employee-fg"><label className="employee-label">Quiz File (Excel/CSV) *</label><input type="file" className="employee-input" style={{ padding: 7 }} onChange={e => setFile(e.target.files[0])} accept=".csv,.xlsx,.xls" required /><small className="employee-hint">Upload CSV or Excel file with columns: Question, Option_1, Option_2, Option_3, Option_4, Correct Answer</small></div>
+            <div className="employee-fg"><label className="employee-label">Quiz File (CSV) *</label><input type="file" className="employee-input" style={{ padding: 7 }} onChange={e => setFile(e.target.files[0])} accept={isAdminQuiz ? '.csv' : '.csv,.xlsx,.xls'} required /><small className="employee-hint">CSV columns: Question, Option_1, Option_2, Option_3, Option_4, Correct Answer</small></div>
             <div style={{ display: 'flex', gap: 12, justifyContent: 'flex-end', marginTop: 8 }}>
               <button type="submit" className="employee-btn employee-btn-primary" disabled={saving}><i className={`fas ${saving ? 'fa-spinner fa-spin' : 'fa-upload'}`} /> {saving ? 'Uploading...' : 'Upload Quiz'}</button>
             </div>
@@ -6240,7 +6238,7 @@ export function ManageQuizzes() {
         title="Manage Quizzes"
         sub={isAdminQuiz ? 'Publish global quizzes for students and public users' : 'Assign your uploaded quizzes to one or more batches'}
         btn={
-          <button className="employee-btn employee-btn-primary" onClick={() => window.location.href = isAdminQuiz ? '/admin/quiz/upload' : '/employee/quiz/upload'}>
+          <button className="employee-btn employee-btn-primary" onClick={() => window.location.href = isAdminQuiz ? '/admin/quiz?tab=upload' : '/employee/quiz/upload'}>
             <i className="fas fa-upload" /> Upload Quiz
           </button>
         }

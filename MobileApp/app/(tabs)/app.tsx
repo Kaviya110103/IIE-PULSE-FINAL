@@ -40,6 +40,7 @@ type QuizItem = {
   user_attempts?: number;
   best_score?: number | null;
   questions: QuizQuestion[];
+  practice_token?: string;
   test_type?: string;
   creation_method?: string;
   instructions?: string;
@@ -56,6 +57,7 @@ type QuizResult = {
   wrong_count?: number;
   attempted_count?: number;
   total_questions: number;
+  explanations?: Record<string, string>;
 };
 
 type QuizMode = "practice" | "excel" | "assigned-test";
@@ -106,6 +108,7 @@ function AttemptScreen() {
       name: guestSession?.name || studentName || undefined,
       email: guestSession?.email,
       mobile: guestSession?.mobile,
+      public_session: guestSession?.public_session,
     };
   };
 
@@ -176,7 +179,12 @@ function AttemptScreen() {
         for (const endpoint of endpoints) {
           if (!showPracticeSkillset && endpoint.mode === "practice") continue;
           try {
-            const response = await api.get(endpoint.url);
+            const guestSession = endpoint.mode === "practice"
+              ? JSON.parse(await AsyncStorage.getItem("guest_session") || "null")
+              : null;
+            const response = await api.get(endpoint.url, {
+              params: guestSession?.public_session ? { public_session: guestSession.public_session } : {},
+            });
             const allQuizzes: QuizItem[] = response.data?.results || [];
             selectedQuiz = allQuizzes.find((q) => String(q.id) === String(quizId));
             if (selectedQuiz) {
@@ -303,6 +311,7 @@ function AttemptScreen() {
         answers: payloadAnswers,
         assignment_id:assignmentId,
         auto_submitted: autoSubmitted,
+        ...(isPracticeAttempt && quiz.practice_token ? { practice_token: quiz.practice_token } : {}),
         ...practiceSubmitter,
       });
 
@@ -315,6 +324,14 @@ function AttemptScreen() {
       setResult(resultData);
 
       if (isPracticeAttempt) {
+        const correctAnswers = response.data?.correct_answers || {};
+        setQuiz((currentQuiz) => currentQuiz ? {
+          ...currentQuiz,
+          questions: currentQuiz.questions?.map((question) => ({
+            ...question,
+            correct_answer: correctAnswers[String(question.id)] || question.correct_answer,
+          })) || [],
+        } : currentQuiz);
         await savePublicPracticeResult(quiz, resultData);
       }
     } catch (error: any) {
@@ -708,6 +725,12 @@ function AttemptScreen() {
                         : correctKey || "Correct answer not available"}
                     </Text>
                   </View>
+                  {!!result.explanations?.[String(question.id)] && (
+                    <View style={styles.reviewAnswerBox}>
+                      <Text style={styles.reviewLabel}>Explanation</Text>
+                      <Text style={styles.reviewAnswerText}>{result.explanations[String(question.id)]}</Text>
+                    </View>
+                  )}
                 </View>
               );
             })}

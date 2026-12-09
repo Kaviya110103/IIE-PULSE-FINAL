@@ -1,1 +1,1 @@
-export const showAdminQuizManagement = false
+export const showAdminQuizManagement = true

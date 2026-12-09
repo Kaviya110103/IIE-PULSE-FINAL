@@ -1,15 +1,32 @@
-import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom'
 import { Toaster } from 'react-hot-toast'
 import { ArrowRight, LogOut, ShieldCheck } from 'lucide-react'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import AppLayout from './components/layout/AppLayout'
 import { showAdminQuizManagement } from './features'
 import Login from './pages/auth/Login'
-import { PublicLanding, PublicRegistration, PublicCertificateLookup, PublicRestrictedPage, PublicUserPortal } from './pages/public/PublicAccess'
+import { PublicLanding, PublicRegistration, PublicCertificateLookup, PublicRestrictedPage, PublicUserPortal, PracticeSkillset } from './pages/public/PublicAccess'
 import logo from './assets/IIE.png'
 import UserNotifications from './pages/common/UserNotifications'
 import CounselorIncompletion from './components/CertificateIncompletion'
 import './styles/global.css'
+
+function AdminQuizManagement() {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const tab = new URLSearchParams(location.search).get('tab') || 'manage'
+  const tabs = [
+    { key: 'upload', label: 'Upload Quiz' },
+    { key: 'manage', label: 'Manage Quizzes' },
+    { key: 'results', label: 'Quiz Results' },
+  ]
+  return <div>
+    <div role="tablist" aria-label="Quiz Management" style={{ display: 'inline-flex', gap: 4, padding: 4, margin: '18px 24px 0', border: '1px solid #3a3a35', borderRadius: 8 }}>
+      {tabs.map(item => <button key={item.key} type="button" role="tab" aria-selected={tab === item.key} onClick={() => navigate(`/admin/quiz?tab=${item.key}`)} style={{ border: 0, borderRadius: 5, padding: '9px 16px', cursor: 'pointer', fontWeight: 700, background: tab === item.key ? '#718775' : 'transparent', color: tab === item.key ? '#fff' : 'inherit' }}>{item.label}</button>)}
+    </div>
+    {tab === 'upload' ? <UploadQuiz /> : tab === 'results' ? <QuizResults /> : <ManageQuizzes />}
+  </div>
+}
 
 // ── Admin ──────────────────────────────────────────────────────────────────
 import { StudentsList, EmployeesList, CoursesList, BatchesList, AdminCourseTypes } from './pages/admin/Lists'
@@ -247,9 +264,9 @@ function AppRoutes() {
         <Route path="materials" element={<AdminMaterialsOverview />} />
         <Route path="test-results" element={<AdminTestResults />} />
         {showAdminQuizManagement && <>
-        <Route path="quiz/upload" element={<UploadQuiz />} />
-        <Route path="quiz" element={<ManageQuizzes />} />
-        <Route path="quiz-results" element={<QuizResults />} />
+        <Route path="quiz/upload" element={<Navigate to="/admin/quiz?tab=upload" replace />} />
+        <Route path="quiz" element={<AdminQuizManagement />} />
+        <Route path="quiz-results" element={<Navigate to="/admin/quiz?tab=results" replace />} />
         </>}
         <Route path="completed" element={<CompletedStudents />} />
         <Route path="notifications" element={<UserNotifications />} />
@@ -342,11 +359,12 @@ function AppRoutes() {
         <Route path="batches" element={<StudentBatches />} />
         <Route path="sessions" element={<StudentSessions />} />
         <Route path="challenge" element={<DailyActivity />} />
+        <Route path="skillset" element={<PracticeSkillset />} />
         <Route path="login-rating-history" element={<StudentLoginRatingHistory />} />
 
         {/* Test Routes - Fixed: Different paths for different features */}
         <Route path="tests" element={<StudentTests />} />        {/* For assigned tests */}
-        <Route path="quiz" element={<StudentQuizList />} />      {/* For Excel quizzes */}
+        <Route path="quiz" element={<StudentQuizList />} />
 
         <Route path="materials" element={<StudentMaterials />} />
         <Route path="leave" element={<StudentLeave />} />
