@@ -6,6 +6,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as WebBrowser from "expo-web-browser";
 import { useStudentAuthGuard } from "@/hooks/use-student-auth-guard";
 import api from "@/services/api";
+import { registerPublicPushNotifications, registerStudentPushNotifications, subscribeToStudentPushTaps } from "@/services/pushNotifications";
 
 const HOME_PATH = "/welcome";
 const NO_SWIPE_PATHS = new Set(["/", HOME_PATH, "/dashboard", "/loginform", "/register", "/public-overview"]);
@@ -45,6 +46,33 @@ export default function TabsLayout() {
   const router = useRouter();
   const pathname = usePathname();
   const authReady = useStudentAuthGuard();
+  const pushRegisteredFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!authReady) return;
+    let cancelled = false;
+    AsyncStorage.multiGet(["access_token", "student_pk", "guest_session"]).then(([[, access], [, studentPk], [, guestRaw]]) => {
+      if (cancelled) return;
+      if (!access || !studentPk) {
+        const guest = guestRaw ? JSON.parse(guestRaw) : null;
+        if (!guest?.public_session || !guest?.username) {
+          pushRegisteredFor.current = null;
+          return;
+        }
+        const key = `public:${guest.username}`;
+        if (pushRegisteredFor.current === key) return;
+        registerPublicPushNotifications(guest.public_session).then(() => {
+          if (!cancelled) pushRegisteredFor.current = key;
+        }).catch(() => {});
+        return;
+      }
+      if (pushRegisteredFor.current === studentPk) return;
+      registerStudentPushNotifications().then(() => {
+        if (!cancelled) pushRegisteredFor.current = studentPk;
+      }).catch(() => {});
+    });
+    return () => { cancelled = true; };
+  }, [authReady, pathname]);
+  useEffect(() => subscribeToStudentPushTaps(route => router.push(route as any)), [router]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activityUnread, setActivityUnread] = useState(false);
   useEffect(() => {

@@ -27,7 +27,7 @@ export default function UserNotifications() {
       admin: {
         announcement: '/admin/announcements',
         leave_alert: '/admin/attendance',
-        quiz_result: '/admin/quiz-results',
+        quiz_result: '/admin/quiz?tab=results',
         support: '/admin/student-support',
         leave_application: '/admin/staff-leave',
         assignment: '/admin/assigned',

@@ -11,6 +11,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .models import DailyActivityAttempt as Attempt, DailyActivityChallenge as Challenge, DailyActivityRun as Run, Employee, Students
+from .push import queue_all_enrolled_student_push
 
 
 ALLOWED_DURATIONS = (10, 15, 20, 25, 30)
@@ -125,6 +126,9 @@ def challenges(request):
         if not title or len(title) > 200 or category not in ('Aptitude', 'Grammar', 'Behaviour'):
             raise ValidationError('Enter a title (up to 200 characters) and a valid category.')
         item = Challenge.objects.create(title=title, category=category, uploader=staff, questions=parse_questions(request.FILES.get('file')))
+        queue_all_enrolled_student_push(
+            'New daily challenge', f'{category}: {title} is ready to try.', '/challenge'
+        )
         return Response({'id': item.pk}, status=201)
     student = None if staff else student_for(request)
     if student:

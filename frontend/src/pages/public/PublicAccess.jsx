@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import RegistrationConsent from '../../components/RegistrationConsent'
 import { useLocation, useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
@@ -8,6 +8,7 @@ import { useAuth } from '../../context/AuthContext'
 import { IIEProudCarousel, StudentPageHeader, StudentSectionHeader, StudentStyles } from '../student/StudentPages'
 import logo from '../../assets/IIE.png'
 import heroStudents from '../../assets/hero-students.png'
+import './practice-skillset.css'
 
 const branchOptions = [
   { value: '100ft', label: '100FT' },
@@ -211,7 +212,7 @@ export function PublicUserPortal() {
     let active = true
     const loadPublicContent = async () => {
       const [quizResult, newsResult, galleryResult] = await Promise.allSettled([
-        api.get('/quiz/practice/'),
+        api.get('/quiz/practice/', { params: user?.public_session ? { public_session: user.public_session } : {} }),
         api.get('/news/'),
         api.get('/gallery/'),
       ])
@@ -223,7 +224,7 @@ export function PublicUserPortal() {
     }
     loadPublicContent()
     return () => { active = false }
-  }, [])
+  }, [user?.public_session])
 
   useEffect(() => {
     const timer = window.setInterval(() => setProudIndex(index => (index + 1) % publicProudSlides.length), 5000)
@@ -240,9 +241,7 @@ export function PublicUserPortal() {
   const activeView = location.pathname.split('/').filter(Boolean).pop() || 'overview'
   const renderContent = () => {
     if (activeView === 'skillset') {
-      return <section className="public-portal-card public-portal-wide"><h2>Skillset quizzes</h2><p>Practice quizzes published for public learners appear here.</p>
-        <div className="public-portal-list">{quizzes.length ? quizzes.map(quiz => <div className="public-portal-list-item" key={quiz.id}><b title={quiz.title}>{quiz.title || 'Skillset Quiz'}</b><span>{quiz.total_questions || 0} questions{quiz.duration_minutes ? ` · ${quiz.duration_minutes} minutes` : ''}</span></div>) : <div className="public-portal-list-item"><b>No skillset quizzes yet</b><span>Please check again after a quiz is published.</span></div>}</div>
-      </section>
+      return <PracticeSkillset quizzes={quizzes} loading={loading} />
     }
     if (activeView === 'news') {
       return <section className="public-portal-card public-portal-wide"><h2>Latest news</h2><p>Current learning and technology updates from IIE Pulse.</p>
@@ -274,6 +273,105 @@ export function PublicUserPortal() {
   }
 
   return <div className="public-portal student-root"><StudentStyles /><style>{accessStyles}</style><main className="public-portal-main">{renderContent()}</main></div>
+}
+
+export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLoading }) {
+  const { user } = useAuth()
+  const [loaded, setLoaded] = useState([])
+  const [loading, setLoading] = useState(!providedQuizzes)
+  const [active, setActive] = useState(null)
+  const [answers, setAnswers] = useState({})
+  const [result, setResult] = useState(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [starting, setStarting] = useState(false)
+  const [secondsLeft, setSecondsLeft] = useState(0)
+  const deadline = useRef(0)
+  const submitLock = useRef(false)
+  const autoSubmitAttempted = useRef(false)
+  useEffect(() => {
+    if (providedQuizzes) return
+    let mounted = true
+    api.get('/quiz/practice/', { params: user?.public_session ? { public_session: user.public_session } : {} }).then(response => { if (mounted) setLoaded(response.data?.results || []) }).catch(() => toast.error('Could not load skillset quizzes')).finally(() => { if (mounted) setLoading(false) })
+    return () => { mounted = false }
+  }, [providedQuizzes, user?.public_session])
+  const quizzes = loaded.length ? loaded : providedQuizzes || loaded
+  const start = async quiz => {
+    if (starting || quiz.status === 'locked') return
+    setStarting(true)
+    try {
+      const response = await api.get('/quiz/practice/', { params: user?.public_session ? { public_session: user.public_session } : {} })
+      const fresh = (response.data?.results || []).find(item => item.id === quiz.id)
+      if (!fresh || fresh.status === 'locked') throw new Error('Quiz unavailable')
+      setActive(fresh)
+      setAnswers({})
+      setResult(null)
+      submitLock.current = false
+      autoSubmitAttempted.current = false
+      deadline.current = Date.now() + (Number(fresh.duration_minutes) || 30) * 60000
+      setSecondsLeft(Math.ceil((deadline.current - Date.now()) / 1000))
+    } catch { toast.error('Could not load this practice set. Please try again.') }
+    finally { setStarting(false) }
+  }
+  const submit = async () => {
+    if (!active || submitLock.current) return
+    submitLock.current = true
+    setSubmitting(true)
+    try {
+      const response = await api.post(`/quiz/practice/${active.id}/submit/`, {
+        answers,
+        ...(active.practice_token ? { practice_token: active.practice_token } : {}),
+        ...(user?.public_session ? { public_session: user.public_session } : {}),
+        username: user?.username || user?.email || '',
+        name: user?.name || '',
+        email: user?.email || '',
+      })
+      setResult(response.data)
+      api.get('/quiz/practice/', { params: user?.public_session ? { public_session: user.public_session } : {} })
+        .then(refresh => setLoaded(refresh.data?.results || []))
+        .catch(() => {})
+    } catch (error) {
+      submitLock.current = false
+      toast.error(getApiErrorMessage(error) || 'Could not submit skillset quiz')
+    } finally { setSubmitting(false) }
+  }
+  useEffect(() => {
+    if (!active || result) return undefined
+    const tick = () => setSecondsLeft(Math.max(0, Math.ceil((deadline.current - Date.now()) / 1000)))
+    tick()
+    const timer = window.setInterval(tick, 1000)
+    return () => window.clearInterval(timer)
+  }, [active, result])
+  useEffect(() => {
+    if (active && !result && secondsLeft === 0 && !autoSubmitAttempted.current) {
+      autoSubmitAttempted.current = true
+      submit()
+    }
+  }, [active, result, secondsLeft, submitting])
+  const timeLabel = `${String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:${String(secondsLeft % 60).padStart(2, '0')}`
+  return <section className="skillset-shell">
+    <div className="skillset-head"><h2>Practice Your Skillset</h2>{active && !result && <span className={`skillset-timer ${secondsLeft < 60 ? 'is-low' : ''}`} role="timer">{timeLabel} remaining</span>}</div>
+    {active ? <>
+      <div className="skillset-attempt-head"><h3>{active.title}</h3><button className="skillset-action is-secondary" type="button" disabled={submitting} onClick={() => { deadline.current = 0; setActive(null) }}>Back to quizzes</button></div>
+      {result ? <div role="status"><div className="skillset-result"><h3>Result: {result.score}/{result.total_marks}</h3><p>{result.correct_count} correct, {result.wrong_count} incorrect ({result.percentage}%)</p></div>
+        {(active.questions || []).map((question, index) => {
+          const selected = answers[question.id]
+          const correct = result.correct_answers?.[String(question.id)]
+          return <div key={question.id} className={`skillset-review ${selected === correct ? '' : 'is-wrong'}`}>
+            <strong>{index + 1}. {question.question_text}</strong>
+            <p>Your answer: {selected ? `${selected}. ${question[`option_${selected.toLowerCase()}`]}` : 'Not answered'}</p>
+            <p>Correct answer: {correct}. {question[`option_${String(correct || '').toLowerCase()}`]}</p>
+            {!!result.explanations?.[String(question.id)] && <p>Explanation: {result.explanations[String(question.id)]}</p>}
+          </div>
+        })}
+        <button className="skillset-action" type="button" disabled={starting} onClick={() => start(active)}>{starting ? 'Loading...' : 'Retake'}</button></div> : <>
+        {(active.questions || []).map((question, index) => <fieldset key={question.id} className="skillset-question">
+          <legend>{index + 1}. {question.question_text}</legend>
+          {['a', 'b', 'c', 'd'].filter(key => question[`option_${key}`]).map(key => <label key={key} className={`skillset-option ${answers[question.id] === key.toUpperCase() ? 'is-selected' : ''}`}><input type="radio" name={`question-${question.id}`} checked={answers[question.id] === key.toUpperCase()} onChange={() => setAnswers(current => ({ ...current, [question.id]: key.toUpperCase() }))} /><span className="skillset-option-letter">{key.toUpperCase()}.</span><span>{question[`option_${key}`]}</span></label>)}
+        </fieldset>)}
+        <button className="skillset-action" type="button" disabled={submitting || !(active.questions || []).length} onClick={submit}>{submitting ? 'Submitting...' : 'Submit Quiz'}</button>
+      </>}
+    </> : <div className="skillset-grid">{(providedLoading ?? loading) ? <p>Loading quizzes...</p> : quizzes.length ? quizzes.map(quiz => <article className="skillset-item" key={quiz.id}><h3>{quiz.title}</h3><p>{quiz.total_questions} questions · {quiz.duration_minutes || 30} minutes</p><p className="skillset-status">{quiz.completed ? 'Completed · Retakes available' : quiz.status === 'locked' ? 'Locked · Complete the previous challenge' : 'Ready to attend'}</p><button className="skillset-action" type="button" disabled={starting || quiz.status === 'locked'} onClick={() => start(quiz)}>{quiz.status === 'locked' ? 'Locked' : quiz.completed ? 'Retake' : 'Start Challenge'}</button></article>) : <p>No skillset challenges published yet.</p>}</div>}
+  </section>
 }
 
 export function PublicRestrictedPage() {

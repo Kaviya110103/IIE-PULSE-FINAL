@@ -1,5 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useLocalSearchParams } from "expo-router";
 import {
   ActivityIndicator,
   Alert,
@@ -51,6 +52,8 @@ const money = (value?: number | string | null) =>
   })}`;
 
 export default function FeeStatusScreen() {
+  const { bill, feeId } = useLocalSearchParams<{ bill?: string; feeId?: string }>();
+  const openedPushBill = useRef(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [openingBill, setOpeningBill] = useState(false);
@@ -85,11 +88,11 @@ export default function FeeStatusScreen() {
 
   const fee = data.fee || null;
 
-  const openBillPdf = async () => {
-    if (!fee?.id || openingBill) return;
+  const openBillPdf = async (targetFeeId = fee?.id) => {
+    if (!targetFeeId || openingBill) return;
     try {
       setOpeningBill(true);
-      const response = await api.get(`/fees/${fee.id}/bill-link/`);
+      const response = await api.get(`/fees/${targetFeeId}/bill-link/`);
       const billUrl = response.data?.url;
       if (!billUrl) {
         Alert.alert("Bill not available", "Please try again later.");
@@ -105,6 +108,13 @@ export default function FeeStatusScreen() {
       setOpeningBill(false);
     }
   };
+
+  useEffect(() => {
+    const targetFeeId = Number(feeId);
+    if (bill !== "1" || openedPushBill.current || !Number.isSafeInteger(targetFeeId) || targetFeeId <= 0) return;
+    openedPushBill.current = true;
+    openBillPdf(targetFeeId);
+  }, [bill, feeId]);
 
   if (loading) {
     return (
@@ -211,7 +221,7 @@ export default function FeeStatusScreen() {
               {fee.bill_available ? (
                 <Pressable
                   style={[styles.billButton, openingBill && styles.billButtonDisabled]}
-                  onPress={openBillPdf}
+                  onPress={() => openBillPdf()}
                   disabled={openingBill}
                 >
                   {openingBill ? (
