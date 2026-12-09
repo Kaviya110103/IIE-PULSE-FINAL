@@ -150,11 +150,7 @@ function AdminNav() {
       <NavGroup icon="fa-book-open" label="Materials">
         <SubLink to="/admin/materials" label="View Materials" />
       </NavGroup>
-      {showAdminQuizManagement && <NavGroup icon="fa-pencil-alt" label="Quiz Management">
-        <SubLink to="/admin/quiz/upload" label="Upload Quiz" />
-        <SubLink to="/admin/quiz" label="Manage Quizzes" />
-        <SubLink to="/admin/quiz-results" label="Quiz Results" />
-      </NavGroup>}
+      {showAdminQuizManagement && <NavItem to="/admin/quiz" icon="fa-pencil-alt" label="Quiz Management" />}
       <NavGroup icon="fa-user-clock" label="User Monitoring">
         <SubLink to="/admin/monitoring/employees" label="Employee Monitoring" />
         <SubLink to="/admin/monitoring/students" label="Student Monitoring" />
@@ -283,6 +279,7 @@ function StudentNav() {
       <NavItem to="/student/desk" icon="fa-desktop" label="Student Desk" />
       <NavItem to="/student/batches" icon="fa-layer-group" label="My Batches" />
       <NavItem to="/student/challenge" icon="fa-bolt" label="Daily Activity" dot={unread} />
+      <NavItem to="/student/skillset" icon="fa-question-circle" label="Practice Your Skillset" />
       <NavGroup icon="fa-flask" label="Tests & Quizzes">
         <SubLink to="/student/tests" label="Upcoming Tests" />
         <SubLink to="/student/quiz" label="Quizzes" />
@@ -316,7 +313,7 @@ function PublicNav() {
       <NavItem to={restricted('Attendance')} icon="fa-user-check" label="Attendance" />
       <NavItem to={restricted('Student Desk')} icon="fa-desktop" label="Student Desk" />
       <NavItem to={restricted('My Batches')} icon="fa-layer-group" label="My Batches" />
-      <NavItem to="/public/skillset" icon="fa-bolt" label="Skillset" />
+      <NavItem to="/public/skillset" icon="fa-bolt" label="Practice Your Skillset" />
       <NavGroup icon="fa-flask" label="Tests & Quizzes">
         <SubLink to="/public/skillset" label="Skillset Quizzes" />
         <SubLink to={restricted('Technical Tests')} label="Technical Tests" />

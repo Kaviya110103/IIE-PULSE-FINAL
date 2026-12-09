@@ -1,0 +1,95 @@
+.skillset-shell {
+  width: min(100%, 1060px);
+  margin: 0 auto;
+  padding: 24px;
+  color: #f1eee7;
+  background: #171918;
+  border: 1px solid #343a36;
+  border-radius: 8px;
+}
+
+.skillset-shell h2, .skillset-shell h3, .skillset-shell p { margin: 0; }
+.skillset-shell h2 { color: #f6e3b9; font-size: 24px; line-height: 1.3; }
+.skillset-shell h3 { color: #f1eee7; font-size: 18px; line-height: 1.4; }
+.skillset-head, .skillset-attempt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.skillset-head { padding-bottom: 18px; border-bottom: 1px solid #343a36; }
+.skillset-attempt-head { padding: 20px 0 4px; }
+.skillset-timer { color: #f5c77c; font-variant-numeric: tabular-nums; font-weight: 700; }
+.skillset-timer.is-low { color: #ff8e86; }
+.skillset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
+  gap: 14px;
+  margin-top: 22px;
+}
+.skillset-item, .skillset-question {
+  min-width: 0;
+  border: 1px solid #3c433e;
+  border-radius: 7px;
+  background: #202421;
+}
+.skillset-item { padding: 18px; }
+.skillset-item p { margin: 8px 0 18px; color: #b6c0b7; font-size: 14px; }
+.skillset-question { margin: 20px 0; padding: 18px; }
+.skillset-question legend {
+  max-width: 100%;
+  padding: 0 7px;
+  color: #f4e2bc;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: normal;
+}
+.skillset-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid #414a43;
+  border-radius: 6px;
+  background: #292e2a;
+  color: #edf0e9;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.skillset-option:hover, .skillset-option.is-selected { border-color: #9cb599; background: #304137; }
+.skillset-option input { flex: 0 0 auto; margin: 3px 0 0; accent-color: #9fbc91; }
+.skillset-option-letter { flex: 0 0 auto; font-weight: 800; color: #c9dcb5; }
+.skillset-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  width: auto;
+  padding: 8px 15px;
+  border: 1px solid #8ca487;
+  border-radius: 6px;
+  background: #718b73;
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.skillset-action:hover:not(:disabled) { background: #607c63; }
+.skillset-action:disabled { opacity: .55; cursor: not-allowed; }
+.skillset-action.is-secondary { background: transparent; color: #d5e6d0; }
+.skillset-action.is-secondary:hover:not(:disabled) { background: #29392d; }
+.skillset-result, .skillset-review { margin: 18px 0; padding: 16px; border-left: 4px solid #7fb58a; background: #20372a; }
+.skillset-result p, .skillset-review p { margin-top: 8px; line-height: 1.5; }
+.skillset-review.is-wrong { border-left-color: #e88a82; background: #3a2728; }
+.skillset-grid > p { color: #b6c0b7; }
+@media (max-width: 600px) {
+  .skillset-shell { padding: 16px; }
+  .skillset-shell h2 { font-size: 20px; }
+  .skillset-question { padding: 14px; }
+  .skillset-question legend { font-size: 15px; }
+}

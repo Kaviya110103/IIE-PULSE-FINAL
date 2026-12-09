@@ -990,6 +990,20 @@ class Student_Session_Progress ( models.Model ) :
     
 
 
+class StudentPushToken(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='mobile_push_tokens')
+    token = models.CharField(max_length=255, unique=True)
+    platform = models.CharField(max_length=10, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class PublicPushToken(models.Model):
+    public_user = models.ForeignKey(PublicUser, on_delete=models.CASCADE, related_name='mobile_push_tokens')
+    token = models.CharField(max_length=255, unique=True)
+    platform = models.CharField(max_length=10, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
 # Add missing fields to SessionNotification
 class SessionNotification ( models.Model ) :
     NOTIFICATION_TYPES = (
@@ -1494,6 +1508,8 @@ class Quiz ( models.Model ) :
     audience = models.CharField(max_length=20, choices=AUDIENCE_CHOICES, default='students')
     created_by = models.ForeignKey ( Employee , on_delete = models.SET_NULL , null = True )
     source_file = models.FileField ( upload_to = 'quiz_files/' , blank = True , null = True )
+    external_source_key = models.CharField(max_length=160, unique=True, null=True, blank=True)
+    external_source_hash = models.CharField(max_length=64, blank=True, default='')
     total_questions = models.IntegerField ( default = 0 )
     total_marks = models.IntegerField ( default = 0 )
     passing_marks = models.IntegerField ( default = 35 )

@@ -2088,7 +2088,7 @@ export function AdminBranchAttendance() {
   }
 
   useEffect(() => {
-    const params = new URLSearchParams(location.search)
+    const params = new URLSearchParams(window.location.search)
     const branch = params.get('branch')
     const staffId = params.get('staff_id')
     if (staffId) {
@@ -3552,14 +3552,20 @@ export function AdminMaterialsOverview() {
 // ADMIN COMPLETED STUDENTS - All branches (Using Admin Components)
 // ══════════════════════════════════════════════════════════════════════════════
 export function CompletedStudents() {
-  const initialBranch = new URLSearchParams(window.location.search).get('branch') || ''
+  const location = useLocation()
+  const navigate = useNavigate()
+  const tabFromUrl = () => {
+    const tab = new URLSearchParams(window.location.search).get('tab')
+    return ['completed', 'issued', 'incompletion'].includes(tab) ? tab : 'completed'
+  }
+  const initialBranch = tabFromUrl() === 'issued' ? '' : new URLSearchParams(window.location.search).get('branch') || ''
   const [students, setStudents] = useState([])
   const [filteredStudents, setFilteredStudents] = useState([])
   const [certificateStudent, setCertificateStudent] = useState(null)
   const [certificateChecks, setCertificateChecks] = useState({ payments_completed: false, sessions_completed: false, assessments_completed: false })
   const [publishingCertificate, setPublishingCertificate] = useState(false)
   const [certificateSuccess, setCertificateSuccess] = useState(null)
-  const [certificateTab, setCertificateTab] = useState('completed')
+  const [certificateTab, setCertificateTab] = useState(tabFromUrl)
   const [incompletionReports, setIncompletionReports] = useState([])
   const [reportsError, setReportsError] = useState(false)
   const [reportStudent, setReportStudent] = useState(null)
@@ -3568,8 +3574,6 @@ export function CompletedStudents() {
   const [counselorCandidates, setCounselorCandidates] = useState([])
   const [reportCounselor, setReportCounselor] = useState('')
   const [loading, setLoading] = useState(true)
-  const [currentPage, setCurrentPage] = useState(1)
-  const itemsPerPage = 10
   const normalizeFilterValue = (value) => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase()
   const cleanFilterLabel = (value) => String(value || '').trim().replace(/\s+/g, ' ')
   const makeUniqueOptions = (items, getter) => {
@@ -3611,6 +3615,12 @@ export function CompletedStudents() {
   useEffect(() => {
     loadCompletedStudents()
   }, [])
+
+  useEffect(() => {
+    const tab = tabFromUrl()
+    setCertificateTab(tab)
+    applyFilters(students, filters, tab)
+  }, [location.search])
 
   // Function to fetch attendance for a single student
   const fetchStudentAttendance = async (studentId) => {
@@ -3751,8 +3761,14 @@ export function CompletedStudents() {
       )
     }
 
+    if (selectedTab === 'issued') {
+      filtered.sort((left, right) =>
+        new Date(right.certificate_generated_at).getTime() - new Date(left.certificate_generated_at).getTime() ||
+        Number(right.id) - Number(left.id)
+      )
+    }
+
     setFilteredStudents(filtered)
-    setCurrentPage(1)
   }
 
   const handleFilterChange = (key, value) => {
@@ -3768,8 +3784,19 @@ export function CompletedStudents() {
   }
 
   const handleCertificateTabChange = (tab) => {
+    if (tab === certificateTab) return
+    const params = new URLSearchParams(window.location.search)
+    const resetFilters = { branch: '', batch: '', course: '', dateFrom: '', dateTo: '', search: '' }
+    const nextFilters = tab === 'issued' ? resetFilters : filters
+    if (tab === 'issued') {
+      setFilters(resetFilters)
+      params.delete('branch')
+    }
+    if (tab === 'completed') params.delete('tab')
+    else params.set('tab', tab)
+    navigate({ pathname: location.pathname, search: params.toString() })
     setCertificateTab(tab)
-    applyFilters(students, filters, tab)
+    applyFilters(students, nextFilters, tab)
   }
 
   const clearFilters = () => {
@@ -3850,13 +3877,7 @@ export function CompletedStudents() {
         awaitingCertificate: updatedStudents.length - certificatesIssued,
         certificatesIssued,
       }))
-      // A generated certificate belongs in the issued list immediately.
-      // Switch before showing the success confirmation so closing it leaves
-      // the admin on the student's new Certificate Issued tab.
-      setCertificateTab('issued')
-      const issuedFilters = { branch: '', batch: '', course: '', dateFrom: '', dateTo: '', search: certificateStudent.student_id || '' }
-      setFilters(issuedFilters)
-      applyFilters(updatedStudents, issuedFilters, 'issued')
+      applyFilters(updatedStudents, filters, certificateTab)
       setCertificateSuccess(certificateStudent)
       setCertificateStudent(null)
       setIncompletionReports(previous => previous.map(report => String(report.completed_student_id) === String(certificateStudent.id)
@@ -3888,7 +3909,7 @@ export function CompletedStudents() {
       setIncompletionReports(previous => [...previous, report])
       const updated = students.map(student => student.id === reportStudent.id ? { ...student, incompletion_report: report, awaiting_reply: true } : student)
       setStudents(updated)
-      setCertificateTab('incompletion')
+      handleCertificateTabChange('incompletion')
       applyFilters(updated, filters, 'incompletion')
       setReportStudent(null)
       setCertificateStudent(null)
@@ -3897,18 +3918,6 @@ export function CompletedStudents() {
       setCounselorCandidates(err.response?.data?.counselor_candidates || [])
       toast.error(err.response?.data?.error || err.response?.data?.detail || 'Could not send report. Please try again.')
     } finally { setSendingReport(false) }
-  }
-
-const totalPages = Math.ceil(filteredStudents.length / itemsPerPage)
-  const paginatedStudents = filteredStudents.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage
-  )
-
-  const goToPage = (page) => {
-    if (page >= 1 && page <= totalPages) {
-      setCurrentPage(page)
-    }
   }
 
   const calculateDuration = (startDate, endDate) => {
@@ -3937,6 +3946,10 @@ const totalPages = Math.ceil(filteredStudents.length / itemsPerPage)
   return (
     <div className="admin-root admin-fade">
       <AdminStyles />
+
+      <button type="button" className="admin-btn admin-btn-ghost admin-btn-sm" style={{ marginBottom: 12 }} onClick={() => navigate(-1)}>
+        <i className="fas fa-arrow-left" /> Back
+      </button>
 
       <AdminPageHeader
         title="🎓 Completed Students - All Branches"
@@ -4128,7 +4141,7 @@ const totalPages = Math.ceil(filteredStudents.length / itemsPerPage)
                   </tr>
                 </thead>
                 <tbody>
-                  {paginatedStudents.map((x, idx) => {
+                  {filteredStudents.map((x) => {
                     const staffName = x.faculty_name || x.graduated_from_trainer_name || x.trainer_name || '—'
 
                     return (
@@ -4192,50 +4205,8 @@ const totalPages = Math.ceil(filteredStudents.length / itemsPerPage)
               </table>
             </div>
 
-            {/* Pagination */}
-            {totalPages > 1 && (
-              <div style={{ display: 'flex', justifyContent: 'center', padding: '12px', gap: '4px', flexWrap: 'wrap' }}>
-                <button className="admin-btn admin-btn-ghost admin-btn-sm" onClick={() => goToPage(1)} disabled={currentPage === 1} style={{ padding: '4px 8px' }}>
-                  <i className="fas fa-angle-double-left" />
-                </button>
-                <button className="admin-btn admin-btn-ghost admin-btn-sm" onClick={() => goToPage(currentPage - 1)} disabled={currentPage === 1} style={{ padding: '4px 8px' }}>
-                  <i className="fas fa-angle-left" />
-                </button>
-
-                {[...Array(Math.min(5, totalPages))].map((_, i) => {
-                  let pageNum
-                  if (totalPages <= 5) {
-                    pageNum = i + 1
-                  } else if (currentPage <= 3) {
-                    pageNum = i + 1
-                  } else if (currentPage >= totalPages - 2) {
-                    pageNum = totalPages - 4 + i
-                  } else {
-                    pageNum = currentPage - 2 + i
-                  }
-                  return (
-                    <button
-                      key={pageNum}
-                      className={`admin-btn ${currentPage === pageNum ? 'admin-btn-primary' : 'admin-btn-ghost'} admin-btn-sm`}
-                      onClick={() => goToPage(pageNum)}
-                      style={{ padding: '4px 8px', minWidth: '28px' }}
-                    >
-                      {pageNum}
-                    </button>
-                  )
-                })}
-
-                <button className="admin-btn admin-btn-ghost admin-btn-sm" onClick={() => goToPage(currentPage + 1)} disabled={currentPage === totalPages} style={{ padding: '4px 8px' }}>
-                  <i className="fas fa-angle-right" />
-                </button>
-                <button className="admin-btn admin-btn-ghost admin-btn-sm" onClick={() => goToPage(totalPages)} disabled={currentPage === totalPages} style={{ padding: '4px 8px' }}>
-                  <i className="fas fa-angle-double-right" />
-                </button>
-              </div>
-            )}
-
             <div style={{ padding: '8px 16px', borderTop: `1px solid ${T.border}`, fontSize: '11px', color: T.slate, textAlign: 'center' }}>
-              Showing {(currentPage - 1) * itemsPerPage + 1} to {Math.min(currentPage * itemsPerPage, filteredStudents.length)} of {filteredStudents.length} entries
+              Showing all {filteredStudents.length} entries
             </div>
           </>
         )}

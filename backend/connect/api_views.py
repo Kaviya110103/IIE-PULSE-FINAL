@@ -39,6 +39,7 @@ from connect.student_counts import (
     completed_students_for_staff,
     completed_students_queryset,
 )
+from connect.push import EXPO_TOKEN_RE, queue_all_public_push, queue_public_push, queue_student_push
 # Add this import at the top with your other imports
 from django.contrib.auth.decorators import login_required
 from datetime import datetime, timedelta
@@ -1563,7 +1564,7 @@ class StudentDashboardView(APIView):
                     Q(quiz_scope='staff_batch') &
                     (Q(assigned_batches__in=content_batches) | Q(batch__in=content_batches))
                 ) |
-                Q(quiz_scope='admin_global', audience__in=['students', 'both']),
+                Q(quiz_scope='admin_global', audience__in=['students', 'both'], external_source_key__isnull=True),
                 is_published=True,
             ).distinct().count()
         else:
@@ -1970,7 +1971,12 @@ class GalleryItemListCreateView(generics.ListCreateAPIView):
         return [IsAdminUser()]
 
     def perform_create(self, serializer):
-        serializer.save(uploaded_by=self.request.user)
+        item = serializer.save(uploaded_by=self.request.user)
+        _push_enrolled_students(
+            'New gallery update', f'{item.title} was added to the gallery.',
+            '/welcome', {'module': 'gallery'},
+        )
+        queue_all_public_push('New gallery update', f'{item.title} was added to the gallery.', '/welcome', {'module': 'gallery'})
 
 
 class GalleryItemDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -2106,7 +2112,12 @@ class CalendarEventListCreateView(generics.ListCreateAPIView):
         return [IsAdminUser()]
 
     def perform_create(self, serializer):
-        serializer.save(uploaded_by=self.request.user)
+        item = serializer.save(uploaded_by=self.request.user)
+        _push_enrolled_students(
+            'New institute event', f'{item.event_name} was added to the calendar.',
+            '/welcome', {'module': 'calendar'},
+        )
+        queue_all_public_push('Upcoming IIE event', f'{item.event_name} was added to the calendar.', '/welcome', {'module': 'calendar'})
 
     def create(self, request, *args, **kwargs):
         data = request.data.copy()
@@ -2801,6 +2812,26 @@ def _student_current_content_batches(student):
     it excluded from staff operational workflows.
     """
     return _student_accessible_batches(student) if student else []
+
+
+def _push_enrolled_students(title, body, route, data=None):
+    from .models import StudentPushToken
+
+    registered = StudentPushToken.objects.values_list('user_id', flat=True)
+    user_ids = Students.objects.filter(user_id__in=registered).values_list('user_id', flat=True)
+    queue_student_push(user_ids, title, body, route, data)
+
+
+def _push_batch_students(batch, title, body, route):
+    from .models import StudentPushToken
+
+    registered = StudentPushToken.objects.values_list('user_id', flat=True)
+    students = Students.objects.filter(user_id__in=registered).select_related('assigned_batch')
+    user_ids = [
+        student.user_id for student in students
+        if batch.id in {item.id for item in _student_current_content_batches(student)}
+    ]
+    queue_student_push(user_ids, title, body, route)
 
 
 def _two_day_window(day, assigned_at=None):
@@ -3540,6 +3571,17 @@ class StudentCreateView(APIView):
             if public_registration:
                 public_registration.enrolled_student = student
                 public_registration.save(update_fields=['enrolled_student', 'updated_at'])
+                from .models import PublicPushToken, StudentPushToken
+                for device in PublicPushToken.objects.filter(public_user=public_registration):
+                    StudentPushToken.objects.update_or_create(
+                        token=device.token, defaults={'user': user, 'platform': device.platform},
+                    )
+                PublicPushToken.objects.filter(public_user=public_registration).delete()
+                queue_student_push(
+                    [user.id], 'You are now an IIE student!',
+                    f'Welcome to IIE, {first_name}. Your enrollment is complete. Explore your courses and learning dashboard.',
+                    '/dashboard',
+                )
 
             # -- Send welcome email with login credentials (async) -------------
             email_status = 'not_sent'
@@ -4594,6 +4636,7 @@ def mark_attendance(request):
             return Response({'error': 'Selected session not found for this batch.'}, status=404)
 
     created = []
+    attendance_push = []
     leave_alerts = 0
     batch_duration_alerts = 0
     for item in attendance_data:
@@ -4610,11 +4653,19 @@ def mark_attendance(request):
                 remarks=item.get('remarks', ''),
             )
             created.append(AttendanceSerializer(att).data)
+            if student.user_id:
+                attendance_push.append((student.user_id, status_value))
             if str(status_value).lower() == 'absent':
                 leave_alerts += _send_long_absence_notifications(student, batch, selected_staff, request.user, attendance_date)
         except Students.DoesNotExist:
             pass
     if created:
+        for user_id, marked_status in attendance_push:
+            queue_student_push(
+                [user_id], 'Attendance marked',
+                f'Your attendance for {attendance_date.strftime("%d %b %Y")} was marked {marked_status}.',
+                '/studentdesk',
+            )
         try:
             batch_duration_alerts = _send_batch_duration_notifications(
                 batch, selected_staff, request.user, attendance_date
@@ -5890,7 +5941,7 @@ class AssignedTestListView(generics.ListCreateAPIView):
             return Response({'error': 'Invalid batch timing data.'}, status=status.HTTP_400_BAD_REQUEST)
 
         # Backward compatible fallback for callers that still send one window.
-        default_date = str(request.data.get('test_date') or test.test_date or '').strip()
+        default_date = str(request.data.get('test_date') or '').strip()
         default_start = (request.data.get('start_time') or '').strip()
         default_end = (request.data.get('end_time') or '').strip()
         existing_assignments = {
@@ -5903,6 +5954,8 @@ class AssignedTestListView(generics.ListCreateAPIView):
             if not schedule and batch.id in existing_assignments:
                 parsed_schedules[batch.id] = None
                 continue
+            if not schedule and not default_date:
+                return Response({'error': f'Choose a date and duration for {batch.batch_code or batch.batch_number}.'}, status=400)
             raw_date = str(schedule.get('test_date') or default_date).strip()
             if 'duration_minutes' in schedule:
                 try:
@@ -5929,6 +5982,7 @@ class AssignedTestListView(generics.ListCreateAPIView):
             parsed_schedules[batch.id] = {'test_date': test_date, 'start_time': start_time, 'end_time': end_time}
 
         replace_assignments = str(request.data.get('replace_assignments', '')).lower() in {'1', 'true', 'yes'}
+        newly_scheduled_batches = []
         with transaction.atomic():
             if replace_assignments:
                 # The checkbox list is the full intended assignment list. This
@@ -5942,6 +5996,7 @@ class AssignedTestListView(generics.ListCreateAPIView):
                 if schedule is None:
                     assigned.append(existing)
                     continue
+                changed = not existing or any(getattr(existing, key) != value for key, value in schedule.items())
                 if existing and any(getattr(existing, key) != value for key, value in schedule.items()):
                     schedule = {**schedule, 'assigned_date': timezone.now()}
                 assigned_test, _ = AssignedTest.objects.update_or_create(
@@ -5950,6 +6005,15 @@ class AssignedTestListView(generics.ListCreateAPIView):
                     defaults=schedule,
                 )
                 assigned.append(assigned_test)
+                if changed:
+                    newly_scheduled_batches.append(batch)
+
+        for batch in newly_scheduled_batches:
+            _push_batch_students(
+                batch, 'Technical test assigned',
+                f'{test.title} is assigned to your batch. Check the date and complete it on time.',
+                '/quizzes',
+            )
 
         return Response(
             AssignedTestSerializer(assigned, many=True).data,
@@ -6126,8 +6190,20 @@ class StudentLeaveListView(generics.ListCreateAPIView):
 def process_student_leave(request, pk):
     try:
         leave = StudentLeaveApplication.objects.get(id=pk)
-        leave.status = request.data.get('status', leave.status)
+        employee = Employee.objects.filter(user=request.user).first()
+        if not (is_admin_user(request.user) or (employee and leave.assigned_staff_id == employee.id)):
+            return Response({'error': 'Access denied'}, status=403)
+        new_status = request.data.get('status')
+        if new_status not in ('approved', 'rejected'):
+            return Response({'error': 'Invalid status'}, status=400)
+        previous_status = leave.status
+        leave.status = new_status
         leave.save()
+        if previous_status != new_status and leave.student.user_id:
+            queue_student_push(
+                [leave.student.user_id], 'Leave request updated',
+                f'Your leave request was {new_status}.', '/leavehistory',
+            )
         return Response(StudentLeaveApplicationSerializer(leave).data)
     except StudentLeaveApplication.DoesNotExist:
         return Response({'error': 'Not found'}, status=404)
@@ -6273,6 +6349,7 @@ class AnnouncementCreateView(generics.CreateAPIView):
 
     def perform_create(self, serializer):
         announcement = serializer.save(created_by=self.request.user)
+        _push_student_announcement(announcement, 'admin')
         recipient_type = (announcement.recipient_type or '').lower()
         notify_mentors = recipient_type in ['all', 'staff', 'mentors']
         notify_counselors = recipient_type in ['all', 'staff', 'counselors']
@@ -6376,6 +6453,19 @@ def _trainer_announcement_visible_to_student(announcement, student):
         return announcement.specific_students.filter(id=student.id).exists() and is_trainer_student
 
     return False
+
+
+def _push_student_announcement(announcement, source):
+    if not announcement.is_published:
+        return
+    visible = {
+        'admin': _admin_announcement_visible_to_student,
+        'counselor': _counselor_announcement_visible_to_student,
+        'trainer': _trainer_announcement_visible_to_student,
+    }[source]
+    students = Students.objects.filter(user__isnull=False).select_related('user', 'assigned_batch', 'assigned_staff')
+    recipients = [student.user_id for student in students if visible(announcement, student)]
+    queue_student_push(recipients, announcement.title, announcement.message[:240], '/announcement')
 
 
 @api_view(['GET'])
@@ -6485,6 +6575,8 @@ def toggle_announcement(request, pk):
         ann = Announcement.objects.get(id=pk)
         ann.is_published = not ann.is_published
         ann.save()
+        if ann.is_published:
+            _push_student_announcement(ann, 'admin')
         return Response({'is_published': ann.is_published})
     except Announcement.DoesNotExist:
         return Response({'error': 'Not found'}, status=404)
@@ -6539,11 +6631,20 @@ def process_counselor_leave(request, pk):
 
 def _publish_due_quizzes():
     now = timezone.now()
-    Quiz.objects.filter(
+    due = Quiz.objects.filter(
         is_published=False,
         scheduled_publish_at__isnull=False,
         scheduled_publish_at__lte=now,
-    ).update(is_published=True, publish_date=now, scheduled_publish_at=None)
+    )
+    for quiz in due:
+        if Quiz.objects.filter(pk=quiz.pk, is_published=False).update(
+            is_published=True, publish_date=now, scheduled_publish_at=None,
+        ):
+            if quiz.quiz_scope == 'admin_global':
+                if quiz.audience in ('students', 'both'):
+                    _push_enrolled_students('New skillset practice', f'{quiz.title} is ready to practice.', '/welcome', {'module': 'practice'})
+                if quiz.audience in ('public_users', 'both'):
+                    queue_all_public_push('New skillset practice', f'{quiz.title} is ready to practice.', '/welcome', {'module': 'practice'})
 
 class QuizListView(generics.ListAPIView):
     serializer_class = QuizSerializer
@@ -6555,7 +6656,7 @@ class QuizListView(generics.ListAPIView):
         
         # Admin global quizzes and staff batch quizzes are separate workflows.
         if user.is_superuser or user.is_staff:
-            qs = Quiz.objects.filter(quiz_scope='admin_global').prefetch_related('assigned_batches').order_by('-created_at')
+            qs = Quiz.objects.filter(quiz_scope='admin_global', external_source_key__isnull=True).prefetch_related('assigned_batches').order_by('-created_at')
         else:
             try:
                 emp = Employee.objects.get(user=user)
@@ -6572,7 +6673,7 @@ class QuizListView(generics.ListAPIView):
                             Q(quiz_scope='staff_batch') &
                             (Q(assigned_batches__id__in=batch_ids) | Q(batch_id__in=batch_ids))
                         ) |
-                        Q(quiz_scope='admin_global', audience__in=['students', 'both']),
+                        Q(quiz_scope='admin_global', audience__in=['students', 'both'], external_source_key__isnull=True),
                         is_published=True,
                     ).distinct().order_by('-created_at')
                 except Students.DoesNotExist:
@@ -6719,6 +6820,8 @@ def upload_quiz(request):
     file = request.FILES.get('source_file')
     if not file:
         return Response({'error': 'Quiz file is required'}, status=400)
+    if is_admin_upload and not file.name.lower().endswith('.csv'):
+        return Response({'error': 'Upload a CSV file for skillset practice.'}, status=400)
 
     def find_correct_option(correct_text, opt_a, opt_b, opt_c, opt_d):
         correct_text_lower = correct_text.lower().strip()
@@ -6911,6 +7014,10 @@ def assign_quiz_to_batches(request, quiz_id):
     if not quiz.questions.exists():
         return Response({'error': 'Cannot assign a quiz without questions.'}, status=400)
 
+    newly_scheduled_batches = [
+        batch for batch in batches
+        if validated_schedules.get(str(batch.id)) != existing_schedules.get(str(batch.id))
+    ]
     with transaction.atomic():
         quiz.assigned_batches.set(batches)
         quiz.batch = None
@@ -6919,6 +7026,13 @@ def assign_quiz_to_batches(request, quiz_id):
         quiz.publish_date = timezone.now()
         quiz.scheduled_publish_at = None
         quiz.save(update_fields=['batch', 'batch_schedules', 'is_published', 'publish_date', 'scheduled_publish_at', 'updated_at'])
+
+    for batch in newly_scheduled_batches:
+        _push_batch_students(
+            batch, 'Quiz assigned',
+            f'{quiz.title} is assigned to your batch. Check the date and complete it on time.',
+            '/quizzes',
+        )
 
     return Response({
         'message': f'Quiz assigned to {len(batches)} batch(es).',
@@ -6993,6 +7107,8 @@ def toggle_quiz_publish(request, quiz_id):
         quiz = Quiz.objects.get(id=quiz_id)
         if quiz.quiz_scope != 'admin_global':
             return Response({'error': 'Staff quizzes are published by assigning batches.'}, status=400)
+        if quiz.external_source_key:
+            return Response({'error': 'Linked practice sheets are managed in Google Sheets.'}, status=403)
         if not (request.user.is_superuser or request.user.is_staff):
             try:
                 emp = Employee.objects.get(user=request.user)
@@ -7021,6 +7137,11 @@ def toggle_quiz_publish(request, quiz_id):
             if quiz.is_published:
                 quiz.publish_date = timezone.now()
         quiz.save()
+        if quiz.is_published and action != 'schedule':
+            if quiz.audience in ('students', 'both'):
+                _push_enrolled_students('New skillset practice', f'{quiz.title} is ready to practice.', '/welcome', {'module': 'practice'})
+            if quiz.audience in ('public_users', 'both'):
+                queue_all_public_push('New skillset practice', f'{quiz.title} is ready to practice.', '/welcome', {'module': 'practice'})
         return Response({'is_published': quiz.is_published, 'scheduled_publish_at': quiz.scheduled_publish_at})
     except Quiz.DoesNotExist:
         return Response({'error': 'Not found'}, status=404)
@@ -7032,6 +7153,8 @@ def toggle_quiz_publish(request, quiz_id):
 def delete_quiz(request, quiz_id):
     try:
         quiz = Quiz.objects.get(id=quiz_id)
+        if quiz.external_source_key:
+            return Response({'error': 'Linked practice sheets are managed in Google Sheets.'}, status=403)
         if not (request.user.is_superuser or request.user.is_staff):
             try:
                 emp = Employee.objects.get(user=request.user)
@@ -7045,8 +7168,8 @@ def delete_quiz(request, quiz_id):
         return Response({'error': 'Not found'}, status=404)
 
 
-def _serialize_quiz_with_questions(quiz, include_answers=False):
-    questions = quiz.questions.all().order_by('question_number')
+def _serialize_quiz_with_questions(quiz, include_answers=False, questions_override=None):
+    questions = questions_override if questions_override is not None else quiz.questions.all().order_by('question_number')
     questions_data = []
     total_marks = 0
 
@@ -7065,8 +7188,9 @@ def _serialize_quiz_with_questions(quiz, include_answers=False):
         questions_data.append(item)
         total_marks += q.marks
 
-    if total_marks == 0 and questions.count() > 0:
-        total_marks = questions.count()
+    question_count = len(questions_data)
+    if total_marks == 0 and question_count > 0:
+        total_marks = question_count
 
     category = getattr(quiz, 'category', '') or ''
 
@@ -7075,7 +7199,7 @@ def _serialize_quiz_with_questions(quiz, include_answers=False):
         'title': quiz.title,
         'description': quiz.description,
         'category': category,
-        'total_questions': questions.count(),
+        'total_questions': question_count,
         'total_marks': total_marks,
         'duration_minutes': quiz.duration_minutes,
         'passing_marks': quiz.passing_marks,
@@ -7084,25 +7208,80 @@ def _serialize_quiz_with_questions(quiz, include_answers=False):
     }
 
 
+def _practice_learner(request):
+    """Resolve a student login or a signed public session for challenge progress."""
+    student = Students.objects.filter(user=request.user).first() if request.user.is_authenticated else None
+    if student:
+        public_user = PublicUser.objects.filter(enrolled_student=student).first()
+        usernames = [request.user.username, student.student_id]
+        if public_user:
+            usernames.append(public_user.username)
+        return student, public_user, usernames
+    token = str(request.data.get('public_session') or request.query_params.get('public_session') or '')
+    try:
+        proof = signing.loads(token, salt='public-session', max_age=30 * 86400)
+        public_user = PublicUser.objects.get(pk=proof['id'])
+        expected = salted_hmac('public-session', public_user.password).hexdigest()
+        if proof.get('credential') != expected:
+            raise ValueError('Invalid public session')
+        return None, public_user, [public_user.username]
+    except (signing.BadSignature, PublicUser.DoesNotExist, KeyError, TypeError, ValueError):
+        return None, None, []
+
+
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def practice_quizzes(request):
     """Skillset quizzes for public users and authenticated students."""
     _publish_due_quizzes()
+    from .sheet_practice import CHALLENGE_SOURCE_PREFIX, sync_sheet_practice_quizzes
+    import random
+
+    sync_sheet_practice_quizzes()
+    student, public_user, usernames = _practice_learner(request)
     audiences = ['public_users', 'both']
-    if request.user.is_authenticated:
-        try:
-            Students.objects.get(user=request.user)
-            audiences = ['students', 'both']
-        except Students.DoesNotExist:
-            pass
+    if student:
+        audiences = ['students', 'both']
     quizzes = Quiz.objects.filter(
         quiz_scope='admin_global',
         audience__in=audiences,
         is_published=True,
-    ).order_by('-created_at')
+    ).prefetch_related('questions').order_by('-created_at')
+    challenges = sorted(
+        (quiz for quiz in quizzes if (quiz.external_source_key or '').startswith(CHALLENGE_SOURCE_PREFIX)),
+        key=lambda quiz: int(quiz.external_source_key[len(CHALLENGE_SOURCE_PREFIX):]),
+    )
+    completed_ids = set()
+    if student or public_user:
+        learner_filter = Q(username__in=usernames)
+        if public_user:
+            learner_filter |= Q(public_user=public_user)
+        completed_ids = set(PublicPracticeResult.objects.filter(learner_filter, quiz_id__in=[quiz.pk for quiz in challenges]).values_list('quiz_id', flat=True))
+    results = []
+    for index, quiz in enumerate(challenges):
+        available = index == 0 or challenges[index - 1].pk in completed_ids
+        item = _serialize_quiz_with_questions(quiz, questions_override=[])
+        item['challenge_number'] = index + 1
+        item['completed'] = quiz.pk in completed_ids
+        item['status'] = 'available' if available else 'locked'
+        item['total_questions'] = quiz.total_questions
+        item['total_marks'] = quiz.total_marks
+        if available:
+            pool = list(quiz.questions.all())
+            random.shuffle(pool)
+            item.update(_serialize_quiz_with_questions(quiz, questions_override=pool))
+            item['practice_token'] = signing.dumps({
+                'quiz': quiz.pk, 'version': quiz.external_source_hash,
+                'questions': [question.pk for question in pool],
+            }, salt='sheet-practice-attempt')
+        results.append(item)
+    for quiz in quizzes:
+        if (quiz.external_source_key or '').startswith(CHALLENGE_SOURCE_PREFIX):
+            continue
+        item = _serialize_quiz_with_questions(quiz)
+        results.append(item)
     return Response({
-        'results': [_serialize_quiz_with_questions(quiz, include_answers=True) for quiz in quizzes]
+        'results': results,
     })
 
 
@@ -7283,13 +7462,46 @@ def public_user_logout(request):
 @permission_classes([AllowAny])
 def submit_practice_quiz(request, quiz_id):
     """Score a public practice quiz without requiring student authentication."""
+    from .sheet_practice import CHALLENGE_SOURCE_PREFIX, PRACTICE_QUESTION_COUNT
     try:
-        quiz = Quiz.objects.get(id=quiz_id, batch__isnull=True, is_published=True)
+        quiz = Quiz.objects.get(id=quiz_id, batch__isnull=True, quiz_scope='admin_global', is_published=True)
     except Quiz.DoesNotExist:
         return Response({'error': 'Practice quiz not found'}, status=404)
 
+    student, session_public_user, usernames = _practice_learner(request)
+    allowed_audiences = ('students', 'both') if student else ('public_users', 'both')
+    if quiz.audience not in allowed_audiences:
+        return Response({'error': 'Practice quiz not found'}, status=404)
+
+    is_sheet_challenge = (quiz.external_source_key or '').startswith(CHALLENGE_SOURCE_PREFIX)
+    if is_sheet_challenge:
+        if not student and not session_public_user:
+            return Response({'error': 'Sign in to attend skillset challenges.'}, status=403)
+        challenge_number = int(quiz.external_source_key[len(CHALLENGE_SOURCE_PREFIX):])
+        if challenge_number > 1:
+            previous = Quiz.objects.filter(external_source_key=f'{CHALLENGE_SOURCE_PREFIX}{challenge_number - 1}', is_published=True).first()
+            learner_filter = Q(username__in=usernames)
+            if session_public_user:
+                learner_filter |= Q(public_user=session_public_user)
+            if not previous or not PublicPracticeResult.objects.filter(learner_filter, quiz_id=previous.pk).exists():
+                return Response({'error': 'Complete the previous challenge to unlock this one.'}, status=403)
+
     answers_data = request.data.get('answers', {})
     questions = quiz.questions.all()
+    if is_sheet_challenge:
+        try:
+            attempt = signing.loads(
+                str(request.data.get('practice_token') or ''),
+                salt='sheet-practice-attempt', max_age=6 * 3600,
+            )
+            ids = attempt['questions']
+            if attempt['quiz'] != quiz.pk or attempt['version'] != quiz.external_source_hash or len(ids) != quiz.total_questions or len(ids) > PRACTICE_QUESTION_COUNT or len(ids) != len(set(ids)):
+                raise ValueError('Invalid practice set')
+            questions = quiz.questions.filter(pk__in=ids)
+            if questions.count() != len(ids):
+                raise ValueError('Practice set has changed')
+        except (signing.BadSignature, KeyError, TypeError, ValueError):
+            return Response({'error': 'This practice set expired. Start a new one to continue.'}, status=400)
     total_marks = sum(q.marks for q in questions) or questions.count()
     score = 0
     correct_count = 0
@@ -7306,7 +7518,7 @@ def submit_practice_quiz(request, quiz_id):
     percentage = round((score / total_marks) * 100, 1) if total_marks else 0
     wrong_count = attempted_count - correct_count
     request_user = request.user if getattr(request, 'user', None) and request.user.is_authenticated else None
-    username = str(request.data.get('username', '')).strip().lower()
+    username = (student.student_id if student else session_public_user.username) if is_sheet_challenge else str(request.data.get('username', '')).strip().lower()
     name = str(request.data.get('name', '')).strip()
     email = str(request.data.get('email', '')).strip().lower()
     mobile = str(request.data.get('mobile', '')).strip()
@@ -7318,7 +7530,7 @@ def submit_practice_quiz(request, quiz_id):
     for value in [username, email, mobile]:
         if value:
             public_lookup |= Q(username__iexact=value) | Q(email__iexact=value) | Q(mobile__iexact=value)
-    public_user = PublicUser.objects.filter(public_lookup).first() if public_lookup else None
+    public_user = session_public_user or (PublicUser.objects.filter(public_lookup).first() if public_lookup else None)
 
     if not username and public_user:
         username = public_user.username
@@ -7356,6 +7568,8 @@ def submit_practice_quiz(request, quiz_id):
         'wrong_count': wrong_count,
         'attempted_count': attempted_count,
         'total_questions': questions.count(),
+        'correct_answers': {str(question.id): question.correct_answer for question in questions},
+        'explanations': {str(question.id): question.explanation or '' for question in questions},
     })
 
 
@@ -7621,7 +7835,7 @@ def staff_quiz_results(request):
     )
 
     if include_public_results:
-        attempts = attempts
+        attempts = attempts.filter(quiz__external_source_key__isnull=True)
     else:
         try:
             emp = Employee.objects.get(user=request.user)
@@ -7669,7 +7883,7 @@ def staff_quiz_results(request):
     public_data = []
 
     if include_public_results and not batch_id:
-        admin_quiz_ids = Quiz.objects.filter(quiz_scope='admin_global').values_list('id', flat=True)
+        admin_quiz_ids = Quiz.objects.filter(quiz_scope='admin_global', external_source_key__isnull=True).values_list('id', flat=True)
         public_results = PublicPracticeResult.objects.filter(
             quiz_id__in=admin_quiz_ids,
         ).select_related('public_user').order_by('-completed_at')
@@ -8393,6 +8607,64 @@ def get_staff_doubts_detail(request):
         return Response(data)
     except Employee.DoesNotExist:
         return Response({'error': 'Not found'}, status=404)
+
+
+@api_view(['POST', 'DELETE'])
+@permission_classes([IsAuthenticated])
+def student_push_token(request):
+    from .models import PublicPushToken, StudentPushToken
+
+    if not Students.objects.filter(user=request.user).exists():
+        return Response({'error': 'Enrolled student account required.'}, status=403)
+    token = str(request.data.get('token') or '').strip()
+    if not EXPO_TOKEN_RE.fullmatch(token):
+        return Response({'error': 'Invalid Expo push token.'}, status=400)
+    if request.method == 'DELETE':
+        StudentPushToken.objects.filter(user=request.user, token=token).delete()
+        return Response(status=204)
+    platform = str(request.data.get('platform') or '')
+    if platform not in ('android', 'ios'):
+        return Response({'error': 'Invalid device platform.'}, status=400)
+    StudentPushToken.objects.update_or_create(
+        token=token, defaults={'user': request.user, 'platform': platform},
+    )
+    PublicPushToken.objects.filter(token=token).delete()
+    return Response({'registered': True})
+
+
+@api_view(['POST', 'DELETE'])
+@permission_classes([AllowAny])
+def public_push_token(request):
+    from .models import PublicPushToken, StudentPushToken
+
+    try:
+        proof = signing.loads(str(request.data.get('public_session') or ''), salt='public-session', max_age=30 * 86400)
+        public_user = PublicUser.objects.get(pk=proof.get('id'))
+        expected = salted_hmac('public-session', public_user.password).hexdigest()
+        if proof.get('credential') != expected or public_user.enrolled_student_id:
+            raise ValueError('Invalid public session')
+    except (signing.BadSignature, PublicUser.DoesNotExist, ValueError, AttributeError, TypeError):
+        return Response({'error': 'A valid public session is required.'}, status=403)
+
+    token = str(request.data.get('token') or '').strip()
+    if not EXPO_TOKEN_RE.fullmatch(token):
+        return Response({'error': 'Invalid Expo push token.'}, status=400)
+    if request.method == 'DELETE':
+        PublicPushToken.objects.filter(public_user=public_user, token=token).delete()
+        return Response(status=204)
+    platform = str(request.data.get('platform') or '')
+    if platform not in ('android', 'ios'):
+        return Response({'error': 'Invalid device platform.'}, status=400)
+    created = not PublicPushToken.objects.filter(public_user=public_user, token=token).exists()
+    PublicPushToken.objects.update_or_create(
+        token=token, defaults={'public_user': public_user, 'platform': platform},
+    )
+    StudentPushToken.objects.filter(token=token).delete()
+    if created:
+        queue_public_push([public_user.id], 'Welcome to IIE Pulse',
+                          'Your learning journey starts here. Explore skillset practice, events, and updates.',
+                          '/welcome')
+    return Response({'registered': True})
 
 
 @api_view(['GET'])
@@ -9152,7 +9424,7 @@ def _student_detail_payload(student):
     assigned_quiz_qs = Quiz.objects.filter(
         Q(quiz_scope='staff_batch', assigned_batches__in=content_batches) |
         Q(quiz_scope='staff_batch', batch__in=content_batches) |
-        Q(quiz_scope='admin_global', audience__in=['students', 'both']),
+        Q(quiz_scope='admin_global', audience__in=['students', 'both'], external_source_key__isnull=True),
         is_published=True
     ).distinct().prefetch_related('questions').order_by('-created_at') if content_batches else Quiz.objects.none()
     leave_qs = list(StudentLeaveApplication.objects.filter(student=student).order_by('-applied_at'))
@@ -13014,6 +13286,12 @@ def _complete_parallel_course_session(source_session, employee, actor_user):
                 pending_notification_keys.add(notification_key)
         if notification_rows:
             SessionNotification.objects.bulk_create(notification_rows)
+            push_groups = {}
+            for notification in notification_rows:
+                key = (notification.title, notification.message)
+                push_groups.setdefault(key, set()).add(notification.to_user_id)
+            for (title, message), user_ids in push_groups.items():
+                queue_student_push(user_ids, title, message, '/studentdesk')
 
     return targets
 
@@ -13179,6 +13457,7 @@ def staff_process_student_leave(request, pk):
         if new_status not in ['approved', 'rejected']:
             return Response({'error': 'Invalid status'}, status=400)
         
+        previous_status = leave.status
         leave.status = new_status
         leave.staff_remarks = remarks
         leave.processed_at = timezone.now()
@@ -13187,6 +13466,11 @@ def staff_process_student_leave(request, pk):
         # Update student's used leave days if approved
         if new_status == 'approved':
             leave.student.update_used_leave_days()
+        if previous_status != new_status and leave.student.user_id:
+            queue_student_push(
+                [leave.student.user_id], 'Leave request updated',
+                f'Your leave request was {new_status} by your mentor.', '/leavehistory',
+            )
         
         return Response({'success': True, 'status': leave.status})
     except Employee.DoesNotExist:
@@ -13217,7 +13501,7 @@ def student_quizzes(request):
                 Q(quiz_scope='staff_batch') &
                 (Q(assigned_batches__id__in=student_batch_ids) | Q(batch_id__in=student_batch_ids))
             ) |
-            Q(quiz_scope='admin_global', audience__in=['students', 'both']),
+            Q(quiz_scope='admin_global', audience__in=['students', 'both'], external_source_key__isnull=True),
             is_published=True
         ).select_related('batch', 'batch__course_name').prefetch_related('assigned_batches').distinct().order_by('-created_at')
         
@@ -13284,6 +13568,8 @@ def student_take_quiz(request, quiz_id):
     try:
         student = Students.objects.get(user=request.user)
         quiz = Quiz.objects.get(id=quiz_id, is_published=True)
+        if quiz.external_source_key:
+            return Response({'error': 'This question set is available in Practice Your Skillset.'}, status=404)
         now = timezone.now()
         spec = _clock_spec(student, 'quiz', quiz_id)
         timeout_delivery = False
@@ -14050,6 +14336,11 @@ def staff_update_test_result_mark(request, result_id):
         'manual_mark', 'max_marks', 'score', 'total_questions',
         'percentage', 'evaluated_by', 'evaluated_at'
     ])
+    if result.student.user_id:
+        queue_student_push(
+            [result.student.user_id], 'Technical test result ready',
+            f'Your mark for {result.test.title} is available.', '/quizzes',
+        )
 
     return Response({
         'id': result.id,
@@ -16259,9 +16550,13 @@ def admin_fee_payment_requests(request):
 @permission_classes([IsAuthenticated])
 def process_fee_payment_request(request, request_id):
     """Admin approves or rejects a student payment request"""
+    if not is_admin_user(request.user):
+        return Response({'error': 'Admin access required.'}, status=403)
     try:
         pay_req = FeePaymentRequest.objects.get(id=request_id)
         action = request.data.get('action')  # 'approve' or 'reject'
+        if pay_req.status != 'pending':
+            return Response({'error': 'Payment request was already reviewed.'}, status=400)
 
         if action == 'approve':
             fee = pay_req.fee_payment
@@ -16290,6 +16585,13 @@ def process_fee_payment_request(request, request_id):
             pay_req.reviewed_by = request.user
             pay_req.save()
             # -----------------------------------------------------
+
+            if pay_req.student.user_id:
+                queue_student_push(
+                    [pay_req.student.user_id], 'Fee payment approved',
+                    'Your payment is approved. Tap to view your bill PDF.',
+                    '/feestatus', {'feeId': fee.id},
+                )
 
             # -- Notify student ------------------------------------
             # -- Notify student (async) --------------------------------
@@ -16443,6 +16745,7 @@ class CounselorAnnouncementCreateView(generics.CreateAPIView):
             from connect.models import Students
             students = Students.objects.filter(id__in=specific_student_ids)
             announcement.specific_students.set(students)
+        _push_student_announcement(announcement, 'counselor')
 
         branch_values = _branch_match_values(emp.branch)
         mentors = Employee.objects.filter(Q(designation__iexact='mentor') | Q(designation__iexact='trainer'))
@@ -16485,6 +16788,8 @@ def counselor_toggle_announcement(request, pk):
         ann = CounselorAnnouncement.objects.get(id=pk, created_by=request.user)
         ann.is_published = not ann.is_published
         ann.save()
+        if ann.is_published:
+            _push_student_announcement(ann, 'counselor')
         return Response({'is_published': ann.is_published})
     except Employee.DoesNotExist:
         return Response({'error': 'Permission denied'}, status=403)
@@ -16575,6 +16880,8 @@ class TrainerAnnouncementCreateView(generics.CreateAPIView):
         else:
             announcement.specific_students.clear()
 
+        _push_student_announcement(announcement, 'trainer')
+
         return announcement
 
 
@@ -16639,6 +16946,8 @@ def trainer_toggle_announcement(request, pk):
         ann = CounselorAnnouncement.objects.get(id=pk, created_by=request.user)
         ann.is_published = not ann.is_published
         ann.save()
+        if ann.is_published:
+            _push_student_announcement(ann, 'trainer')
         return Response({'is_published': ann.is_published})
     except CounselorAnnouncement.DoesNotExist:
         return Response({'error': 'Not found'}, status=404)
