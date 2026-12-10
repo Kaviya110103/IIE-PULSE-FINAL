@@ -24,6 +24,7 @@ type QuizQuestion = {
   option_c?: string;
   option_d?: string;
   correct_answer?: string;
+  explanation?: string;
   options?: { key: string; text: string }[];
   marks?: number;
 };
@@ -207,7 +208,7 @@ function AttemptScreen() {
         return;
       }
 
-      const seconds = timed === "1" ? (await api.post(`/assessments/${isAssignedTestMode?'test':'quiz'}/${quizId}/start/`,{assignment_id:assignmentId})).data.seconds : (selectedQuiz.duration_minutes || 0) * 60;
+      const seconds = isPracticeMode ? 0 : timed === "1" ? (await api.post(`/assessments/${isAssignedTestMode?'test':'quiz'}/${quizId}/start/`,{assignment_id:assignmentId})).data.seconds : (selectedQuiz.duration_minutes || 0) * 60;
       quizDeadline.current = Date.now() + seconds * 1000;
       timeoutSent.current = false;
       setQuiz(selectedQuiz);
@@ -241,7 +242,7 @@ function AttemptScreen() {
   }, [isPracticeAttempt, isPracticeMode]);
 
   useEffect(() => {
-    if (!quiz || result || submitting || questions.length === 0) return;
+    if (!quiz || result || submitting || questions.length === 0 || isPracticeAttempt) return;
     if ((quiz.duration_minutes || 0) > 0 && timeLeft <= 0) {
       // Technical tests require an uploaded answer file, so they cannot be
       // auto-submitted as an empty multiple-choice answer payload.
@@ -477,15 +478,15 @@ function AttemptScreen() {
 
       <View style={styles.summaryRow}>
         <Text style={styles.summaryText}>
-          {isAssignedTestAttempt ? "Test" : isPracticeAttempt ? "Skillset" : "Quiz"}: {current + 1}/{questions.length || 0}
+          {isAssignedTestAttempt ? "Test" : isPracticeAttempt ? "Questions" : "Quiz"}: {isPracticeAttempt ? questions.length : current + 1}/{questions.length || 0}
         </Text>
-        {(quiz.duration_minutes || 0) > 0 ? (
+        {!isPracticeAttempt && (quiz.duration_minutes || 0) > 0 ? (
           <Text style={[styles.summaryText, timeLeft <= 60 && styles.timerDanger]}>
             Time: {formatTime(timeLeft)}
           </Text>
-        ) : (
+        ) : !isPracticeAttempt ? (
           <Text style={styles.summaryText}>No Timer</Text>
-        )}
+        ) : null}
       </View>
 
       <View style={styles.progressTrack}>
@@ -493,7 +494,7 @@ function AttemptScreen() {
           style={[
             styles.progressBar,
             {
-              width: `${questions.length ? ((current + 1) / questions.length) * 100 : 0}%`,
+              width: `${questions.length ? ((isPracticeAttempt ? Object.keys(answers).length : current + 1) / questions.length) * 100 : 0}%`,
             },
           ]}
         />
@@ -522,8 +523,7 @@ function AttemptScreen() {
         <View style={styles.card}>
           <Text style={styles.question}>No questions available for this quiz.</Text>
         </View>
-      ) : (() => {
-          const q = questions[current];
+      ) : (isPracticeAttempt ? questions : [questions[current]]).map((q, practiceIndex) => {
           const userAnswer = answers[q.id];
           const correctAnswer = String(q.correct_answer || "").toUpperCase();
           const hasAnswerFeedback = !!userAnswer && !!correctAnswer;
@@ -533,7 +533,7 @@ function AttemptScreen() {
             <View key={q.id} style={styles.card}>
               <View style={styles.questionTopRow}>
                 <Text style={styles.questionCount}>
-                  Question {current + 1} of {questions.length}
+                  Question {isPracticeAttempt ? practiceIndex + 1 : current + 1} of {questions.length}
                 </Text>
                 {userAnswer ? (
                   <Text
@@ -606,11 +606,12 @@ function AttemptScreen() {
                   <Text style={styles.feedbackText}>
                     Correct Answer: {correctAnswer}
                   </Text>
+                  {isPracticeAttempt && !!q.explanation && <Text style={styles.feedbackText}>{q.explanation}</Text>}
                 </View>
               ) : null}
             </View>
           );
-        })()}
+        })}
 
       {isTechnicalAssignedTest && questions.length > 0 && !result ? (
         <View style={styles.card}>
@@ -632,7 +633,7 @@ function AttemptScreen() {
         </View>
       ) : null}
 
-      {!result && questions.length > 0 ? (
+      {!isPracticeAttempt && !result && questions.length > 0 ? (
         <View style={styles.navRow}>
           <TouchableOpacity
             style={[styles.navBtn, current === 0 && styles.disabledBtn]}
