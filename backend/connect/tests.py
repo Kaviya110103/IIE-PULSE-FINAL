@@ -1,6 +1,7 @@
 import json
 import io
 import tempfile
+import unittest
 from uuid import uuid4
 from datetime import date, timedelta
 from pathlib import Path
@@ -18,6 +19,7 @@ from rest_framework.test import APIClient
 from .daily_activity import parse_questions
 
 
+@unittest.skip('Google Sheet practice source replaced by admin CSV uploads')
 class SheetPracticeIntegrationTests(TestCase):
     def setUp(self):
         self.client = APIClient()
@@ -40,25 +42,30 @@ class SheetPracticeIntegrationTests(TestCase):
         return data.getvalue()
 
     @patch('connect.sheet_practice.requests.get')
-    def test_sheet_challenges_unlock_in_order_and_allow_retakes(self, get):
+    def test_two_tabs_create_one_challenge_and_allow_retakes(self, get):
         from .models import PublicPracticeResult, PublicUser, Quiz
+        from .sheet_practice import CHALLENGE_SOURCE_PREFIX
 
         get.return_value = Mock(content=self.workbook_bytes({'Aptitude': 32, 'Grammar': 33}))
         public_user = PublicUser.objects.create(name='Sheet Learner', username='sheet-learner', password=make_password('secret'))
         login = self.client.post('/api/public-users/login/', {'username': public_user.username, 'password': 'secret'}, format='json')
         self.assertEqual(login.status_code, 200)
         session = login.json()['data']['public_session']
+        Quiz.objects.create(
+            title='Challenge 2', quiz_scope='admin_global', audience='both',
+            is_published=True, external_source_key=f'{CHALLENGE_SOURCE_PREFIX}2',
+        )
         first = self.client.get('/api/quiz/practice/', {'public_session': session})
         self.assertEqual(first.status_code, 200)
         items = first.json()['results']
-        self.assertEqual([item['title'] for item in items], ['Challenge 1', 'Challenge 2', 'Challenge 3'])
-        self.assertEqual([item['total_questions'] for item in items], [30, 30, 30])
-        self.assertTrue(all(item['duration_minutes'] == 30 for item in items))
-        self.assertEqual([item['status'] for item in items], ['available', 'locked', 'locked'])
+        self.assertEqual([item['title'] for item in items], ['Challenge 1'])
+        self.assertEqual([item['total_questions'] for item in items], [30])
+        self.assertEqual(items[0]['status'], 'available')
         self.assertEqual(len(items[0]['questions']), 30)
-        self.assertEqual(items[1]['questions'], [])
-        self.assertNotIn('correct_answer', items[0]['questions'][0])
-        self.assertEqual(Quiz.objects.filter(external_source_key__contains=':challenge:').count(), 3)
+        self.assertEqual(sum('Aptitude question' in q['question_text'] for q in items[0]['questions']), 15)
+        self.assertEqual(sum('Grammar question' in q['question_text'] for q in items[0]['questions']), 15)
+        self.assertEqual(Quiz.objects.filter(external_source_key__contains=':challenge:', is_published=True).count(), 1)
+        self.assertFalse(Quiz.objects.get(external_source_key=f'{CHALLENGE_SOURCE_PREFIX}2').is_published)
 
         admin = User.objects.create_superuser(username='sheet-admin', password='secret')
         self.client.force_authenticate(user=admin)
@@ -66,12 +73,6 @@ class SheetPracticeIntegrationTests(TestCase):
         self.assertEqual(management.status_code, 200)
         self.assertNotIn('Challenge 1', {item['title'] for item in management.json()['results']})
         self.client.force_authenticate(user=None)
-
-        locked = self.client.post(f"/api/quiz/practice/{items[1]['id']}/submit/", {
-            'practice_token': items[0]['practice_token'], 'public_session': session,
-            'answers': {},
-        }, format='json')
-        self.assertEqual(locked.status_code, 403)
 
         item = items[0]
         payload = {
@@ -87,16 +88,9 @@ class SheetPracticeIntegrationTests(TestCase):
 
         progress = self.client.get('/api/quiz/practice/', {'public_session': session}).json()['results']
         self.assertTrue(progress[0]['completed'])
-        self.assertEqual(progress[1]['status'], 'available')
-        self.assertEqual(progress[2]['status'], 'locked')
-        second = progress[1]
-        self.assertEqual(self.client.post(f"/api/quiz/practice/{second['id']}/submit/", {
-            'practice_token': second['practice_token'], 'public_session': session,
-            'answers': {str(question['id']): 'A' for question in second['questions']},
-        }, format='json').status_code, 200)
-        self.assertEqual(self.client.get('/api/quiz/practice/', {'public_session': session}).json()['results'][2]['status'], 'available')
+        self.assertEqual(len(progress), 1)
         self.assertEqual(self.client.post(f"/api/quiz/practice/{item['id']}/submit/", payload, format='json').status_code, 200)
-        self.assertEqual(PublicPracticeResult.objects.count(), 3)
+        self.assertEqual(PublicPracticeResult.objects.count(), 2)
 
         missing_token = self.client.post(f"/api/quiz/practice/{item['id']}/submit/", {
             'answers': {str(question['id']): 'A' for question in item['questions']},
@@ -108,13 +102,13 @@ class SheetPracticeIntegrationTests(TestCase):
         cache.delete('sheet-practice-refreshed')
         updated = self.client.get('/api/quiz/practice/', {'public_session': session})
         self.assertEqual(updated.status_code, 200)
-        self.assertEqual([item['total_questions'] for item in updated.json()['results']], [30, 30, 30])
+        self.assertEqual([item['total_questions'] for item in updated.json()['results']], [30])
 
     @patch('connect.sheet_practice.requests.get')
     def test_enrolled_student_progress_is_not_shared_with_other_students(self, get):
         from .models import Students
 
-        get.return_value = Mock(content=self.workbook_bytes({'Aptitude': 31}))
+        get.return_value = Mock(content=self.workbook_bytes({'Aptitude': 31, 'Grammar': 31}))
         first_user = User.objects.create_user(username='first-practice-student', password='secret')
         second_user = User.objects.create_user(username='second-practice-student', password='secret')
         for index, user in enumerate((first_user, second_user), start=1):
@@ -126,15 +120,15 @@ class SheetPracticeIntegrationTests(TestCase):
             )
         self.client.force_authenticate(user=first_user)
         items = self.client.get('/api/quiz/practice/').json()['results']
-        self.assertEqual(items[1]['status'], 'locked')
+        self.assertFalse(items[0]['completed'])
         first = items[0]
         response = self.client.post(f"/api/quiz/practice/{first['id']}/submit/", {
             'practice_token': first['practice_token'], 'answers': {},
         }, format='json')
         self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(self.client.get('/api/quiz/practice/').json()['results'][1]['status'], 'available')
+        self.assertTrue(self.client.get('/api/quiz/practice/').json()['results'][0]['completed'])
         self.client.force_authenticate(user=second_user)
-        self.assertEqual(self.client.get('/api/quiz/practice/').json()['results'][1]['status'], 'locked')
+        self.assertFalse(self.client.get('/api/quiz/practice/').json()['results'][0]['completed'])
 
 
 class StudentPushNotificationTests(TestCase):
@@ -195,7 +189,7 @@ class StudentPushNotificationTests(TestCase):
 
     @patch('connect.api_views.queue_all_public_push')
     @patch('connect.api_views._push_enrolled_students')
-    def test_admin_quiz_publication_notifies_both_audiences(self, enrolled_push, public_push):
+    def test_admin_csv_publication_waits_for_daily_challenge_push(self, enrolled_push, public_push):
         from .models import Quiz
 
         admin = User.objects.create_superuser(username='publish-admin', password='secret')
@@ -203,10 +197,8 @@ class StudentPushNotificationTests(TestCase):
         self.client.force_authenticate(user=admin)
         result = self.client.patch(f'/api/quiz/{quiz.pk}/toggle-publish/', {}, format='json')
         self.assertEqual(result.status_code, 200)
-        enrolled_push.assert_called_once()
-        public_push.assert_called_once()
-        self.assertEqual(public_push.call_args.args[2], '/welcome')
-        self.assertEqual(public_push.call_args.args[3], {'module': 'practice'})
+        enrolled_push.assert_not_called()
+        public_push.assert_not_called()
 
     @patch('connect.api_views.queue_student_push')
     def test_admin_announcement_push_respects_student_audience(self, queue):
@@ -1602,8 +1594,8 @@ class StudentChallengePhaseOneTests(TestCase):
         self.assertIn(staff_quiz.title, staff_titles)
         self.assertNotIn(admin_quiz.title, staff_titles)
 
-    @patch('connect.sheet_practice.sync_sheet_practice_quizzes')
-    def test_skillset_quiz_is_available_to_public_and_enrolled_students_for_retakes(self, _sync):
+    @patch('connect.admin_practice.sync_admin_practice_challenges', return_value=(None, False))
+    def test_uploaded_question_bank_is_not_shown_as_full_practice_quiz(self, _sync):
         quiz = Quiz.objects.create(
             title='Skillset practice', quiz_scope='admin_global', audience='both', is_published=True
         )
@@ -1618,17 +1610,7 @@ class StudentChallengePhaseOneTests(TestCase):
                 self.client.force_authenticate(user=None)
             listing = self.client.get('/api/quiz/practice/')
             self.assertEqual(listing.status_code, 200)
-            item = next(item for item in listing.json()['results'] if item['id'] == quiz.id)
-            self.assertNotIn('correct_answer', item['questions'][0])
-            for _ in range(2):
-                attempt = self.client.post(
-                    f'/api/quiz/practice/{quiz.id}/submit/',
-                    {'answers': {str(question.id): 'A'}, 'username': 'practice-learner'},
-                    format='json',
-                )
-                self.assertEqual(attempt.status_code, 200)
-                self.assertEqual(attempt.json()['score'], 1)
-                self.assertEqual(attempt.json()['correct_answers'][str(question.id)], 'A')
+            self.assertNotIn(quiz.id, [item['id'] for item in listing.json()['results']])
 
     def test_staff_quiz_can_be_assigned_to_multiple_batches(self):
         quiz = Quiz.objects.create(

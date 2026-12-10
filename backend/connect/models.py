@@ -1004,6 +1004,20 @@ class PublicPushToken(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
 
+class PracticeQuestionCursor(models.Model):
+    source = models.OneToOneField('Quiz', on_delete=models.CASCADE, related_name='practice_cursor')
+    next_offset = models.PositiveIntegerField(default=0)
+
+
+class PracticePushDelivery(models.Model):
+    challenge = models.ForeignKey('Quiz', on_delete=models.CASCADE)
+    token = models.CharField(max_length=255)
+    sent_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['challenge', 'token'], name='unique_practice_challenge_push')]
+
+
 # Add missing fields to SessionNotification
 class SessionNotification ( models.Model ) :
     NOTIFICATION_TYPES = (

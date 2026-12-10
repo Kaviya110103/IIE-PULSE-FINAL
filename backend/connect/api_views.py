@@ -39,7 +39,7 @@ from connect.student_counts import (
     completed_students_for_staff,
     completed_students_queryset,
 )
-from connect.push import EXPO_TOKEN_RE, queue_all_public_push, queue_public_push, queue_student_push
+from connect.push import EXPO_TOKEN_RE, queue_all_public_push, queue_public_push, queue_student_push, queue_daily_practice_push
 # Add this import at the top with your other imports
 from django.contrib.auth.decorators import login_required
 from datetime import datetime, timedelta
@@ -6637,14 +6637,9 @@ def _publish_due_quizzes():
         scheduled_publish_at__lte=now,
     )
     for quiz in due:
-        if Quiz.objects.filter(pk=quiz.pk, is_published=False).update(
+        Quiz.objects.filter(pk=quiz.pk, is_published=False).update(
             is_published=True, publish_date=now, scheduled_publish_at=None,
-        ):
-            if quiz.quiz_scope == 'admin_global':
-                if quiz.audience in ('students', 'both'):
-                    _push_enrolled_students('New skillset practice', f'{quiz.title} is ready to practice.', '/welcome', {'module': 'practice'})
-                if quiz.audience in ('public_users', 'both'):
-                    queue_all_public_push('New skillset practice', f'{quiz.title} is ready to practice.', '/welcome', {'module': 'practice'})
+        )
 
 class QuizListView(generics.ListAPIView):
     serializer_class = QuizSerializer
@@ -6841,7 +6836,7 @@ def upload_quiz(request):
             return 'C'
         if correct_text_lower in ('d', '4', 'option 4', 'option_4'):
             return 'D'
-        return 'A'
+        return None
 
     try:
         file.seek(0)
@@ -6860,14 +6855,20 @@ def upload_quiz(request):
 
         questions = []
         for i, row in enumerate(reader, 1):
-            question_text = str(row.get('Question') or row.get('question') or '').strip()
-            option_a = str(row.get('Option_1') or row.get('Option 1') or row.get('option_a') or row.get('A') or '').strip()
-            option_b = str(row.get('Option_2') or row.get('Option 2') or row.get('option_b') or row.get('B') or '').strip()
-            option_c = str(row.get('Option_3') or row.get('Option 3') or row.get('option_c') or row.get('C') or '').strip()
-            option_d = str(row.get('Option_4') or row.get('Option 4') or row.get('option_d') or row.get('D') or '').strip()
-            correct_answer_text = str(row.get('Correct Answer') or row.get('correct_answer') or '').strip()
+            row = {str(key or '').strip().lower().replace('_', ' '): value for key, value in row.items()}
+            question_text = str(row.get('questions') or row.get('question') or '').strip()
+            option_a = str(row.get('option 1') or row.get('option a') or row.get('a') or '').strip()
+            option_b = str(row.get('option 2') or row.get('option b') or row.get('b') or '').strip()
+            option_c = str(row.get('option 3') or row.get('option c') or row.get('c') or '').strip()
+            option_d = str(row.get('option 4') or row.get('option d') or row.get('d') or '').strip()
+            correct_answer_text = str(row.get('correct answer') or '').strip()
             if not question_text or not option_a or not option_b:
                 continue
+            if is_admin_upload and (not option_c or not option_d or not correct_answer_text):
+                return Response({'error': f'Row {i + 1}: provide a question, four options and a correct answer.'}, status=400)
+            correct_option = find_correct_option(correct_answer_text, option_a, option_b, option_c, option_d)
+            if is_admin_upload and not correct_option:
+                return Response({'error': f'Row {i + 1}: correct answer must be A-D or match an option.'}, status=400)
             questions.append({
                 'question_number': len(questions) + 1,
                 'question_text': question_text,
@@ -6875,7 +6876,8 @@ def upload_quiz(request):
                 'option_b': option_b,
                 'option_c': option_c,
                 'option_d': option_d,
-                'correct_answer': find_correct_option(correct_answer_text, option_a, option_b, option_c, option_d),
+                'correct_answer': correct_option or 'A',
+                'explanation': str(row.get('explanation') or row.get('explaination') or '').strip(),
                 'marks': int(row.get('marks', 1) or 1),
             })
     except Exception as e:
@@ -6906,9 +6908,9 @@ def upload_quiz(request):
             description=request.data.get('description', ''),
             batch=None,
             quiz_scope='admin_global' if is_admin_upload else 'staff_batch',
-            audience=requested_audience,
+            audience='both' if is_admin_upload else requested_audience,
             created_by=emp,
-            duration_minutes=int(request.data.get('duration_minutes', 30)),
+            duration_minutes=0 if is_admin_upload else int(request.data.get('duration_minutes', 30)),
             passing_marks=int(request.data.get('passing_marks', 35)),
             difficulty=request.data.get('difficulty', 'medium') or 'medium',
             source_file=file,
@@ -7137,11 +7139,6 @@ def toggle_quiz_publish(request, quiz_id):
             if quiz.is_published:
                 quiz.publish_date = timezone.now()
         quiz.save()
-        if quiz.is_published and action != 'schedule':
-            if quiz.audience in ('students', 'both'):
-                _push_enrolled_students('New skillset practice', f'{quiz.title} is ready to practice.', '/welcome', {'module': 'practice'})
-            if quiz.audience in ('public_users', 'both'):
-                queue_all_public_push('New skillset practice', f'{quiz.title} is ready to practice.', '/welcome', {'module': 'practice'})
         return Response({'is_published': quiz.is_published, 'scheduled_publish_at': quiz.scheduled_publish_at})
     except Quiz.DoesNotExist:
         return Response({'error': 'Not found'}, status=404)
@@ -7185,6 +7182,7 @@ def _serialize_quiz_with_questions(quiz, include_answers=False, questions_overri
         }
         if include_answers:
             item['correct_answer'] = q.correct_answer
+            item['explanation'] = q.explanation or ''
         questions_data.append(item)
         total_marks += q.marks
 
@@ -7234,10 +7232,14 @@ def _practice_learner(request):
 def practice_quizzes(request):
     """Skillset quizzes for public users and authenticated students."""
     _publish_due_quizzes()
-    from .sheet_practice import CHALLENGE_SOURCE_PREFIX, sync_sheet_practice_quizzes
+    from .admin_practice import CHALLENGE_SOURCE_PREFIX, sync_admin_practice_challenges
     import random
 
-    sync_sheet_practice_quizzes()
+    Quiz.objects.filter(external_source_key__startswith='google-sheet:', is_published=True).update(is_published=False)
+    Quiz.objects.filter(external_source_key__startswith='admin-upload:challenge:', is_published=True).update(is_published=False)
+    challenge, created = sync_admin_practice_challenges()
+    if created:
+        queue_daily_practice_push(challenge)
     student, public_user, usernames = _practice_learner(request)
     audiences = ['public_users', 'both']
     if student:
@@ -7259,7 +7261,7 @@ def practice_quizzes(request):
         completed_ids = set(PublicPracticeResult.objects.filter(learner_filter, quiz_id__in=[quiz.pk for quiz in challenges]).values_list('quiz_id', flat=True))
     results = []
     for index, quiz in enumerate(challenges):
-        available = index == 0 or challenges[index - 1].pk in completed_ids
+        available = True
         item = _serialize_quiz_with_questions(quiz, questions_override=[])
         item['challenge_number'] = index + 1
         item['completed'] = quiz.pk in completed_ids
@@ -7269,16 +7271,11 @@ def practice_quizzes(request):
         if available:
             pool = list(quiz.questions.all())
             random.shuffle(pool)
-            item.update(_serialize_quiz_with_questions(quiz, questions_override=pool))
+            item.update(_serialize_quiz_with_questions(quiz, include_answers=True, questions_override=pool))
             item['practice_token'] = signing.dumps({
                 'quiz': quiz.pk, 'version': quiz.external_source_hash,
                 'questions': [question.pk for question in pool],
             }, salt='sheet-practice-attempt')
-        results.append(item)
-    for quiz in quizzes:
-        if (quiz.external_source_key or '').startswith(CHALLENGE_SOURCE_PREFIX):
-            continue
-        item = _serialize_quiz_with_questions(quiz)
         results.append(item)
     return Response({
         'results': results,
@@ -7462,10 +7459,12 @@ def public_user_logout(request):
 @permission_classes([AllowAny])
 def submit_practice_quiz(request, quiz_id):
     """Score a public practice quiz without requiring student authentication."""
-    from .sheet_practice import CHALLENGE_SOURCE_PREFIX, PRACTICE_QUESTION_COUNT
+    from .admin_practice import CHALLENGE_SOURCE_PREFIX
     try:
         quiz = Quiz.objects.get(id=quiz_id, batch__isnull=True, quiz_scope='admin_global', is_published=True)
     except Quiz.DoesNotExist:
+        return Response({'error': 'Practice quiz not found'}, status=404)
+    if (quiz.external_source_key or '').startswith('google-sheet:'):
         return Response({'error': 'Practice quiz not found'}, status=404)
 
     student, session_public_user, usernames = _practice_learner(request)
@@ -7478,13 +7477,6 @@ def submit_practice_quiz(request, quiz_id):
         if not student and not session_public_user:
             return Response({'error': 'Sign in to attend skillset challenges.'}, status=403)
         challenge_number = int(quiz.external_source_key[len(CHALLENGE_SOURCE_PREFIX):])
-        if challenge_number > 1:
-            previous = Quiz.objects.filter(external_source_key=f'{CHALLENGE_SOURCE_PREFIX}{challenge_number - 1}', is_published=True).first()
-            learner_filter = Q(username__in=usernames)
-            if session_public_user:
-                learner_filter |= Q(public_user=session_public_user)
-            if not previous or not PublicPracticeResult.objects.filter(learner_filter, quiz_id=previous.pk).exists():
-                return Response({'error': 'Complete the previous challenge to unlock this one.'}, status=403)
 
     answers_data = request.data.get('answers', {})
     questions = quiz.questions.all()
@@ -7492,10 +7484,10 @@ def submit_practice_quiz(request, quiz_id):
         try:
             attempt = signing.loads(
                 str(request.data.get('practice_token') or ''),
-                salt='sheet-practice-attempt', max_age=6 * 3600,
+                salt='sheet-practice-attempt', max_age=7 * 86400,
             )
             ids = attempt['questions']
-            if attempt['quiz'] != quiz.pk or attempt['version'] != quiz.external_source_hash or len(ids) != quiz.total_questions or len(ids) > PRACTICE_QUESTION_COUNT or len(ids) != len(set(ids)):
+            if attempt['quiz'] != quiz.pk or attempt['version'] != quiz.external_source_hash or len(ids) != quiz.total_questions or len(ids) != len(set(ids)):
                 raise ValueError('Invalid practice set')
             questions = quiz.questions.filter(pk__in=ids)
             if questions.count() != len(ids):
@@ -8612,7 +8604,7 @@ def get_staff_doubts_detail(request):
 @api_view(['POST', 'DELETE'])
 @permission_classes([IsAuthenticated])
 def student_push_token(request):
-    from .models import PublicPushToken, StudentPushToken
+    from .models import PracticePushDelivery, PublicPushToken, StudentPushToken
 
     if not Students.objects.filter(user=request.user).exists():
         return Response({'error': 'Enrolled student account required.'}, status=403)
@@ -8625,17 +8617,24 @@ def student_push_token(request):
     platform = str(request.data.get('platform') or '')
     if platform not in ('android', 'ios'):
         return Response({'error': 'Invalid device platform.'}, status=400)
+    previous_student = StudentPushToken.objects.filter(token=token).first()
+    previous_public = PublicPushToken.objects.filter(token=token).first()
+    if (previous_student and previous_student.user_id != request.user.id) or previous_public:
+        PracticePushDelivery.objects.filter(token=token).delete()
     StudentPushToken.objects.update_or_create(
         token=token, defaults={'user': request.user, 'platform': platform},
     )
     PublicPushToken.objects.filter(token=token).delete()
+    from .admin_practice import sync_admin_practice_challenges
+    challenge, created = sync_admin_practice_challenges()
+    queue_daily_practice_push(challenge, None if created else [token])
     return Response({'registered': True})
 
 
 @api_view(['POST', 'DELETE'])
 @permission_classes([AllowAny])
 def public_push_token(request):
-    from .models import PublicPushToken, StudentPushToken
+    from .models import PracticePushDelivery, PublicPushToken, StudentPushToken
 
     try:
         proof = signing.loads(str(request.data.get('public_session') or ''), salt='public-session', max_age=30 * 86400)
@@ -8655,7 +8654,11 @@ def public_push_token(request):
     platform = str(request.data.get('platform') or '')
     if platform not in ('android', 'ios'):
         return Response({'error': 'Invalid device platform.'}, status=400)
-    created = not PublicPushToken.objects.filter(public_user=public_user, token=token).exists()
+    previous_public = PublicPushToken.objects.filter(token=token).first()
+    previous_student = StudentPushToken.objects.filter(token=token).first()
+    created = not previous_public or previous_public.public_user_id != public_user.id
+    if (previous_public and previous_public.public_user_id != public_user.id) or previous_student:
+        PracticePushDelivery.objects.filter(token=token).delete()
     PublicPushToken.objects.update_or_create(
         token=token, defaults={'public_user': public_user, 'platform': platform},
     )
@@ -8664,6 +8667,9 @@ def public_push_token(request):
         queue_public_push([public_user.id], 'Welcome to IIE Pulse',
                           'Your learning journey starts here. Explore skillset practice, events, and updates.',
                           '/welcome')
+    from .admin_practice import sync_admin_practice_challenges
+    challenge, newly_published = sync_admin_practice_challenges()
+    queue_daily_practice_push(challenge, None if newly_published else [token])
     return Response({'registered': True})
 
 

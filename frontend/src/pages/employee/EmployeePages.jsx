@@ -6045,7 +6045,8 @@ export function UploadQuiz() {
           <form onSubmit={handleSubmit}>
             <div className="employee-fg"><label className="employee-label">Quiz Title *</label><input className="employee-input" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} required /></div>
             <div className="employee-fg"><label className="employee-label">Description</label><textarea className="employee-input" rows={2} value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} /></div>
-            {isAdminQuiz && <div className="employee-fg"><label className="employee-label">Quiz Audience *</label>
+            {isAdminQuiz && <p className="employee-hint">Published CSV question banks are available to IIE students and public users. Every day at 10:00 AM, one 60-question challenge draws an even share of the next questions from each published file. Previous challenges remain available.</p>}
+            {!isAdminQuiz && <div className="employee-fg"><label className="employee-label">Quiz Audience *</label>
               <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginTop: 8 }}>
                 {[['students', 'All Students'], ['public_users', 'Public Users']].map(([value, label]) => (
                   <label key={value} style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
@@ -6065,10 +6066,10 @@ export function UploadQuiz() {
               </div>
             </div>}
             <div className="employee-row-grid-2">
-              <div className="employee-fg"><label className="employee-label">Duration (minutes)</label><input type="number" className="employee-input" value={form.duration_minutes} onChange={e => setForm({ ...form, duration_minutes: parseInt(e.target.value) })} /></div>
+              {!isAdminQuiz && <div className="employee-fg"><label className="employee-label">Duration (minutes)</label><input type="number" className="employee-input" value={form.duration_minutes} onChange={e => setForm({ ...form, duration_minutes: parseInt(e.target.value) })} /></div>}
               <div className="employee-fg"><label className="employee-label">Passing Marks (%)</label><input type="number" className="employee-input" value={form.passing_marks} onChange={e => setForm({ ...form, passing_marks: parseInt(e.target.value) })} /></div>
             </div>
-            <div className="employee-fg"><label className="employee-label">Quiz File (CSV) *</label><input type="file" className="employee-input" style={{ padding: 7 }} onChange={e => setFile(e.target.files[0])} accept={isAdminQuiz ? '.csv' : '.csv,.xlsx,.xls'} required /><small className="employee-hint">CSV columns: Question, Option_1, Option_2, Option_3, Option_4, Correct Answer</small></div>
+            <div className="employee-fg"><label className="employee-label">Quiz File (CSV) *</label><input type="file" className="employee-input" style={{ padding: 7 }} onChange={e => setFile(e.target.files[0])} accept={isAdminQuiz ? '.csv' : '.csv,.xlsx,.xls'} required /><small className="employee-hint">{isAdminQuiz ? 'CSV columns: Questions, Option A, Option B, Option C, Option D, Correct Answer, Explanation. Use A-D or the matching option text for Correct Answer.' : 'CSV columns: Question, Option_1, Option_2, Option_3, Option_4, Correct Answer'}</small></div>
             <div style={{ display: 'flex', gap: 12, justifyContent: 'flex-end', marginTop: 8 }}>
               <button type="submit" className="employee-btn employee-btn-primary" disabled={saving}><i className={`fas ${saving ? 'fa-spinner fa-spin' : 'fa-upload'}`} /> {saving ? 'Uploading...' : 'Upload Quiz'}</button>
             </div>
