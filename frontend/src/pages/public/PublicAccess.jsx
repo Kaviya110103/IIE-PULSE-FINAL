@@ -284,10 +284,7 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
   const [result, setResult] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const [starting, setStarting] = useState(false)
-  const [secondsLeft, setSecondsLeft] = useState(0)
-  const deadline = useRef(0)
   const submitLock = useRef(false)
-  const autoSubmitAttempted = useRef(false)
   useEffect(() => {
     if (providedQuizzes) return
     let mounted = true
@@ -306,9 +303,6 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
       setAnswers({})
       setResult(null)
       submitLock.current = false
-      autoSubmitAttempted.current = false
-      deadline.current = Date.now() + (Number(fresh.duration_minutes) || 30) * 60000
-      setSecondsLeft(Math.ceil((deadline.current - Date.now()) / 1000))
     } catch { toast.error('Could not load this practice set. Please try again.') }
     finally { setStarting(false) }
   }
@@ -334,24 +328,10 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
       toast.error(getApiErrorMessage(error) || 'Could not submit skillset quiz')
     } finally { setSubmitting(false) }
   }
-  useEffect(() => {
-    if (!active || result) return undefined
-    const tick = () => setSecondsLeft(Math.max(0, Math.ceil((deadline.current - Date.now()) / 1000)))
-    tick()
-    const timer = window.setInterval(tick, 1000)
-    return () => window.clearInterval(timer)
-  }, [active, result])
-  useEffect(() => {
-    if (active && !result && secondsLeft === 0 && !autoSubmitAttempted.current) {
-      autoSubmitAttempted.current = true
-      submit()
-    }
-  }, [active, result, secondsLeft, submitting])
-  const timeLabel = `${String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:${String(secondsLeft % 60).padStart(2, '0')}`
   return <section className="skillset-shell">
-    <div className="skillset-head"><h2>Practice Your Skillset</h2>{active && !result && <span className={`skillset-timer ${secondsLeft < 60 ? 'is-low' : ''}`} role="timer">{timeLabel} remaining</span>}</div>
+    <div className="skillset-head"><h2>Practice Your Skillset</h2></div>
     {active ? <>
-      <div className="skillset-attempt-head"><h3>{active.title}</h3><button className="skillset-action is-secondary" type="button" disabled={submitting} onClick={() => { deadline.current = 0; setActive(null) }}>Back to quizzes</button></div>
+      <div className="skillset-attempt-head"><h3>{active.title}</h3><button className="skillset-action is-secondary" type="button" disabled={submitting} onClick={() => setActive(null)}>Back to quizzes</button></div>
       {result ? <div role="status"><div className="skillset-result"><h3>Result: {result.score}/{result.total_marks}</h3><p>{result.correct_count} correct, {result.wrong_count} incorrect ({result.percentage}%)</p></div>
         {(active.questions || []).map((question, index) => {
           const selected = answers[question.id]
@@ -366,11 +346,12 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
         <button className="skillset-action" type="button" disabled={starting} onClick={() => start(active)}>{starting ? 'Loading...' : 'Retake'}</button></div> : <>
         {(active.questions || []).map((question, index) => <fieldset key={question.id} className="skillset-question">
           <legend>{index + 1}. {question.question_text}</legend>
-          {['a', 'b', 'c', 'd'].filter(key => question[`option_${key}`]).map(key => <label key={key} className={`skillset-option ${answers[question.id] === key.toUpperCase() ? 'is-selected' : ''}`}><input type="radio" name={`question-${question.id}`} checked={answers[question.id] === key.toUpperCase()} onChange={() => setAnswers(current => ({ ...current, [question.id]: key.toUpperCase() }))} /><span className="skillset-option-letter">{key.toUpperCase()}.</span><span>{question[`option_${key}`]}</span></label>)}
+          {['a', 'b', 'c', 'd'].filter(key => question[`option_${key}`]).map(key => <label key={key} className={`skillset-option ${answers[question.id] === key.toUpperCase() ? 'is-selected' : ''} ${answers[question.id] && question.correct_answer === key.toUpperCase() ? 'is-correct' : ''} ${answers[question.id] === key.toUpperCase() && question.correct_answer !== key.toUpperCase() ? 'is-wrong' : ''}`}><input type="radio" name={`question-${question.id}`} checked={answers[question.id] === key.toUpperCase()} disabled={!!answers[question.id]} onChange={() => setAnswers(current => ({ ...current, [question.id]: key.toUpperCase() }))} /><span className="skillset-option-letter">{key.toUpperCase()}.</span><span>{question[`option_${key}`]}</span></label>)}
+          {answers[question.id] && <p className={`skillset-feedback ${answers[question.id] === question.correct_answer ? 'is-correct' : 'is-wrong'}`} role="status"><strong>{answers[question.id] === question.correct_answer ? 'Correct' : `Incorrect. Correct answer: ${question.correct_answer}`}</strong>{question.explanation && <span>{question.explanation}</span>}</p>}
         </fieldset>)}
         <button className="skillset-action" type="button" disabled={submitting || !(active.questions || []).length} onClick={submit}>{submitting ? 'Submitting...' : 'Submit Quiz'}</button>
       </>}
-    </> : <div className="skillset-grid">{(providedLoading ?? loading) ? <p>Loading quizzes...</p> : quizzes.length ? quizzes.map(quiz => <article className="skillset-item" key={quiz.id}><h3>{quiz.title}</h3><p>{quiz.total_questions} questions · {quiz.duration_minutes || 30} minutes</p><p className="skillset-status">{quiz.completed ? 'Completed · Retakes available' : quiz.status === 'locked' ? 'Locked · Complete the previous challenge' : 'Ready to attend'}</p><button className="skillset-action" type="button" disabled={starting || quiz.status === 'locked'} onClick={() => start(quiz)}>{quiz.status === 'locked' ? 'Locked' : quiz.completed ? 'Retake' : 'Start Challenge'}</button></article>) : <p>No skillset challenges published yet.</p>}</div>}
+    </> : <div className="skillset-grid">{(providedLoading ?? loading) ? <p>Loading quizzes...</p> : quizzes.length ? quizzes.map(quiz => <article className="skillset-item" key={quiz.id}><h3>{quiz.title}</h3><p>{quiz.total_questions} questions</p><p className="skillset-status">{quiz.completed ? 'Completed · Retakes available' : quiz.status === 'locked' ? 'Locked · Complete the previous challenge' : 'Ready to attend'}</p><button className="skillset-action" type="button" disabled={starting || quiz.status === 'locked'} onClick={() => start(quiz)}>{quiz.status === 'locked' ? 'Locked' : quiz.completed ? 'Retake' : 'Start Challenge'}</button></article>) : <p>No skillset challenges published yet.</p>}</div>}
   </section>
 }
 

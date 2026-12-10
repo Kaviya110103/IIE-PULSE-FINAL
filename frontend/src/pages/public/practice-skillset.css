@@ -61,6 +61,11 @@
   cursor: pointer;
 }
 .skillset-option:hover, .skillset-option.is-selected { border-color: #9cb599; background: #304137; }
+.skillset-option.is-correct { border-color: #69b886; background: #243c2d; }
+.skillset-option.is-wrong { border-color: #df817d; background: #402b2d; }
+.skillset-feedback { display: grid; gap: 5px; margin-top: 12px !important; padding: 12px; border-radius: 6px; line-height: 1.45; }
+.skillset-feedback.is-correct { background: #243c2d; color: #b9ebc8; }
+.skillset-feedback.is-wrong { background: #402b2d; color: #ffd0ca; }
 .skillset-option input { flex: 0 0 auto; margin: 3px 0 0; accent-color: #9fbc91; }
 .skillset-option-letter { flex: 0 0 auto; font-weight: 800; color: #c9dcb5; }
 .skillset-action {

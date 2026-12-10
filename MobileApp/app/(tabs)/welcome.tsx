@@ -2287,7 +2287,7 @@ function PracticeModule() {
             <View style={styles.practiceHeroCopy}>
               <ThemedText style={styles.practiceHeroTitle}>Skillset Hub</ThemedText>
               <ThemedText style={styles.practiceHeroText}>
-                Attend 30-question challenges and review your results.
+                Attend daily 60-question challenges and review your results.
               </ThemedText>
             </View>
             <View style={styles.practiceHeroCount}>
@@ -2326,7 +2326,6 @@ function PracticeModule() {
                   </View>
                   <View style={styles.practiceMeta}>
                     <Ionicons name="time-outline" size={15} color="#5523D2" />
-                    <ThemedText style={styles.practiceMetaText}>{quiz.duration_minutes || 0} min</ThemedText>
                   </View>
                   <View style={styles.practiceMeta}>
                     <Ionicons name="ribbon-outline" size={15} color="#15803D" />
