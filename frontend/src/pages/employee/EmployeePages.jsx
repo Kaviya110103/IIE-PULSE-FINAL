@@ -6039,13 +6039,13 @@ export function UploadQuiz() {
     <div className="employee-root">
       <Styles />
       {!isAdminQuiz && <StaffAssessmentTabs type="quiz" active="create" />}
-      <PH title="Upload Quiz" sub={isAdminQuiz ? 'Upload a global quiz for students and public users' : 'Upload first, then assign this quiz to one or more batches'} />
+      <PH title={isAdminQuiz ? 'Upload Skillset Questions' : 'Upload Quiz'} sub={isAdminQuiz ? 'Questions become available to everyone immediately' : 'Upload first, then assign this quiz to one or more batches'} />
       <div className="employee-card" style={{ maxWidth: 700 }}>
         <div className="employee-card-body" style={{ padding: 22 }}>
           <form onSubmit={handleSubmit}>
             <div className="employee-fg"><label className="employee-label">Quiz Title *</label><input className="employee-input" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} required /></div>
             <div className="employee-fg"><label className="employee-label">Description</label><textarea className="employee-input" rows={2} value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} /></div>
-            {isAdminQuiz && <p className="employee-hint">Published CSV question banks are available to IIE students and public users. Every day at 10:00 AM, one 60-question challenge draws an even share of the next questions from each published file. Previous challenges remain available.</p>}
+            {isAdminQuiz && <p className="employee-hint">Uploaded CSV questions are immediately available to all students and public users. Additional files join the same continuous Practice Your Skillset stream.</p>}
             {!isAdminQuiz && <div className="employee-fg"><label className="employee-label">Quiz Audience *</label>
               <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginTop: 8 }}>
                 {[['students', 'All Students'], ['public_users', 'Public Users']].map(([value, label]) => (
@@ -6067,11 +6067,11 @@ export function UploadQuiz() {
             </div>}
             <div className="employee-row-grid-2">
               {!isAdminQuiz && <div className="employee-fg"><label className="employee-label">Duration (minutes)</label><input type="number" className="employee-input" value={form.duration_minutes} onChange={e => setForm({ ...form, duration_minutes: parseInt(e.target.value) })} /></div>}
-              <div className="employee-fg"><label className="employee-label">Passing Marks (%)</label><input type="number" className="employee-input" value={form.passing_marks} onChange={e => setForm({ ...form, passing_marks: parseInt(e.target.value) })} /></div>
+              {!isAdminQuiz && <div className="employee-fg"><label className="employee-label">Passing Marks (%)</label><input type="number" className="employee-input" value={form.passing_marks} onChange={e => setForm({ ...form, passing_marks: parseInt(e.target.value) })} /></div>}
             </div>
             <div className="employee-fg"><label className="employee-label">Quiz File (CSV) *</label><input type="file" className="employee-input" style={{ padding: 7 }} onChange={e => setFile(e.target.files[0])} accept={isAdminQuiz ? '.csv' : '.csv,.xlsx,.xls'} required /><small className="employee-hint">{isAdminQuiz ? 'CSV columns: Questions, Option A, Option B, Option C, Option D, Correct Answer, Explanation. Use A-D or the matching option text for Correct Answer.' : 'CSV columns: Question, Option_1, Option_2, Option_3, Option_4, Correct Answer'}</small></div>
             <div style={{ display: 'flex', gap: 12, justifyContent: 'flex-end', marginTop: 8 }}>
-              <button type="submit" className="employee-btn employee-btn-primary" disabled={saving}><i className={`fas ${saving ? 'fa-spinner fa-spin' : 'fa-upload'}`} /> {saving ? 'Uploading...' : 'Upload Quiz'}</button>
+              <button type="submit" className="employee-btn employee-btn-primary" disabled={saving}><i className={`fas ${saving ? 'fa-spinner fa-spin' : 'fa-upload'}`} /> {saving ? 'Uploading...' : isAdminQuiz ? 'Upload Questions' : 'Upload Quiz'}</button>
             </div>
           </form>
         </div>
@@ -6090,9 +6090,7 @@ export function ManageQuizzes() {
   const [selectedBatchIds, setSelectedBatchIds] = useState([])
   const [assigning, setAssigning] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [publishQuiz, setPublishQuiz] = useState(null)
   const [detailQuiz, setDetailQuiz] = useState(null)
-  const [scheduleAt, setScheduleAt] = useState('')
   const [quizSearch, setQuizSearch] = useState('')
   const [filters, setFilters] = useState({ month: '' })
   const [quizSummary, setQuizSummary] = useState({ selected_month: null, month_upload_count: 0, month_assignment_count: 0 })
@@ -6125,28 +6123,6 @@ export function ManageQuizzes() {
     }
   }
 
-  const publishNow = async (quizId, action = 'now', scheduled_at = null) => {
-    try {
-      await api.patch(`/quiz/${quizId}/toggle-publish/`, { action, scheduled_at })
-      toast.success(action === 'schedule' ? 'Quiz scheduled successfully!' : 'Quiz published successfully!')
-      setPublishQuiz(null); setScheduleAt('')
-      loadQuizzes(filters)
-    } catch (err) {
-      toast.error(err.response?.data?.error || 'Failed to update quiz status')
-    }
-  }
-
-  const togglePublish = async (quiz) => {
-    if (quiz.is_published) return publishNow(quiz.id)
-    setPublishQuiz(quiz)
-    setScheduleAt('')
-  }
-
-  const submitSchedule = () => {
-    if (!scheduleAt) return toast.error('Choose a date and time')
-    publishNow(publishQuiz.id, 'schedule', new Date(scheduleAt).toISOString())
-  }
-
   const deleteQuiz = async (quizId) => {
     if (!window.confirm('Are you sure you want to delete this quiz?')) return
     try {
@@ -6154,7 +6130,7 @@ export function ManageQuizzes() {
       toast.success('Quiz deleted successfully!')
       loadQuizzes(filters)
     } catch (err) {
-      toast.error('Failed to delete quiz')
+      toast.error(err.response?.data?.error || err.response?.data?.detail || 'Failed to delete quiz')
     }
   }
 
@@ -6237,10 +6213,10 @@ export function ManageQuizzes() {
       {!isAdminQuiz && <StaffAssessmentTabs type="quiz" active="manage" />}
       <PH
         title="Manage Quizzes"
-        sub={isAdminQuiz ? 'Publish global quizzes for students and public users' : 'Assign your uploaded quizzes to one or more batches'}
+        sub={isAdminQuiz ? 'Upload questions for all students and public users' : 'Assign your uploaded quizzes to one or more batches'}
         btn={
           <button className="employee-btn employee-btn-primary" onClick={() => window.location.href = isAdminQuiz ? '/admin/quiz?tab=upload' : '/employee/quiz/upload'}>
-            <i className="fas fa-upload" /> Upload Quiz
+            <i className="fas fa-upload" /> {isAdminQuiz ? 'Upload Questions' : 'Upload Quiz'}
           </button>
         }
       />
@@ -6294,7 +6270,7 @@ export function ManageQuizzes() {
                     <td>{quiz.duration_minutes} min</td>
                     <td>
                       <Badge
-                        text={isAdminQuiz ? (quiz.is_published ? 'Published' : 'Draft') : ((quiz.assigned_batch_details || []).length ? `Assigned (${quiz.assigned_batch_details.length})` : 'Not Assigned')}
+                        text={isAdminQuiz ? (quiz.is_published ? 'Available' : 'Unavailable') : ((quiz.assigned_batch_details || []).length ? `Assigned (${quiz.assigned_batch_details.length})` : 'Not Assigned')}
                         variant={quiz.is_published ? 'success' : 'warning'}
                       />
                     </td>
@@ -6313,14 +6289,6 @@ export function ManageQuizzes() {
                         >
                           <i className="fas fa-layer-group" /> Assign
                         </button>}
-                        {isAdminQuiz && <button
-                          className={`employee-btn employee-btn-sm ${quiz.is_published ? 'employee-btn-warning' : 'employee-btn-teal'}`}
-                          style={{ background: quiz.is_published ? T.amber : T.teal, color: '#fff' }}
-                          onClick={() => togglePublish(quiz)}
-                        >
-                          <i className={`fas ${quiz.is_published ? 'fa-eye-slash' : 'fa-eye'}`} />
-                          {quiz.is_published ? 'Unpublish' : 'Publish'}
-                        </button>}
                         <button
                           className="employee-btn employee-btn-sm employee-btn-danger"
                           onClick={() => deleteQuiz(quiz.id)}
@@ -6336,22 +6304,6 @@ export function ManageQuizzes() {
           </div>
         )}
       </div>
-
-      {isAdminQuiz && publishQuiz && (
-        <Modal open onClose={() => setPublishQuiz(null)} title="Publish Quiz" size="sm">
-          <div className="employee-hint" style={{ marginBottom: 16 }}>
-            Audience: <strong>{publishQuiz.audience === 'both' ? 'Students and Public Users' : publishQuiz.audience === 'public_users' ? 'Public Users' : 'All Students'}</strong>
-          </div>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button className="employee-btn employee-btn-primary" onClick={() => publishNow(publishQuiz.id)}><i className="fas fa-bolt" /> Publish Now</button>
-            <label className="employee-btn employee-btn-ghost" style={{ cursor: 'pointer' }}>
-              <i className="fas fa-calendar-alt" /> Schedule
-              <input type="datetime-local" value={scheduleAt} onChange={e => setScheduleAt(e.target.value)} style={{ marginLeft: 8 }} />
-            </label>
-            <button className="employee-btn employee-btn-teal" onClick={submitSchedule} disabled={!scheduleAt}>Confirm Schedule</button>
-          </div>
-        </Modal>
-      )}
 
       {!isAdminQuiz && assignQuiz && (
         <Modal open onClose={() => setAssignQuiz(null)} title="Assign Quiz to Batches" size="md">
