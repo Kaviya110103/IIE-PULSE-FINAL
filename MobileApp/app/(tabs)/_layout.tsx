@@ -50,7 +50,12 @@ export default function TabsLayout() {
   useEffect(() => {
     if (!authReady) return;
     let cancelled = false;
-    AsyncStorage.multiGet(["access_token", "student_pk", "guest_session"]).then(([[, access], [, studentPk], [, guestRaw]]) => {
+    let registering = false;
+    const register = async () => {
+      if (registering) return;
+      registering = true;
+      try {
+    const [[, access], [, studentPk], [, guestRaw]] = await AsyncStorage.multiGet(["access_token", "student_pk", "guest_session"]);
       if (cancelled) return;
       if (!access || !studentPk) {
         const guest = guestRaw ? JSON.parse(guestRaw) : null;
@@ -60,17 +65,23 @@ export default function TabsLayout() {
         }
         const key = `public:${guest.username}`;
         if (pushRegisteredFor.current === key) return;
-        registerPublicPushNotifications(guest.public_session).then(() => {
-          if (!cancelled) pushRegisteredFor.current = key;
-        }).catch(() => {});
+        const registered = await registerPublicPushNotifications(guest.public_session);
+        if (!cancelled && registered) pushRegisteredFor.current = key;
         return;
       }
       if (pushRegisteredFor.current === studentPk) return;
-      registerStudentPushNotifications().then(() => {
-        if (!cancelled) pushRegisteredFor.current = studentPk;
-      }).catch(() => {});
+      const registered = await registerStudentPushNotifications();
+      if (!cancelled && registered) pushRegisteredFor.current = studentPk;
+      } catch (error) {
+        console.warn("Push registration failed; will retry:", error);
+      } finally { registering = false; }
+    };
+    register();
+    const retry = setInterval(register, 60000);
+    const foreground = AppState.addEventListener("change", state => {
+      if (state === "active") register();
     });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; clearInterval(retry); foreground.remove(); };
   }, [authReady, pathname]);
   useEffect(() => subscribeToStudentPushTaps(route => router.push(route as any)), [router]);
   const [drawerOpen, setDrawerOpen] = useState(false);

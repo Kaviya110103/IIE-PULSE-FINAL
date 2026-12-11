@@ -524,6 +524,38 @@ class PublicPracticeResult(models.Model):
         return f"{self.username} - {self.quiz_title} - {self.percentage}%"
 
 
+class SkillsetProgress(models.Model):
+    learner_key = models.CharField(max_length=120, unique=True)
+    seen_question_ids = models.JSONField(default=list)
+    current_question_id = models.PositiveBigIntegerField(null=True, blank=True)
+    selected_answer = models.CharField(max_length=1, blank=True)
+    correct_count = models.PositiveIntegerField(default=0)
+    wrong_count = models.PositiveIntegerField(default=0)
+    phase = models.CharField(max_length=12, default='primary')
+    retry_question_ids = models.JSONField(default=list)
+    retry_seen_question_ids = models.JSONField(default=list)
+    retry_correct_count = models.PositiveIntegerField(default=0)
+    retry_wrong_count = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class SkillsetAnswer(models.Model):
+    progress = models.ForeignKey(SkillsetProgress, on_delete=models.CASCADE, related_name='answer_records')
+    question_id = models.PositiveBigIntegerField()
+    question_text = models.TextField()
+    option_a = models.CharField(max_length=500)
+    option_b = models.CharField(max_length=500)
+    option_c = models.CharField(max_length=500, blank=True)
+    option_d = models.CharField(max_length=500, blank=True)
+    correct_answer = models.CharField(max_length=1)
+    explanation = models.TextField(blank=True)
+    primary_selected = models.CharField(max_length=1, blank=True)
+    retry_selected = models.CharField(max_length=1, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['progress', 'question_id'], name='unique_skillset_answer')]
+
+
 class StudyMaterial ( models.Model ) :
     batch = models.ForeignKey ( 'Batches' , on_delete = models.CASCADE , null = True , blank = True )
     uploaded_by = models.ForeignKey ( 'Employee' , on_delete = models.CASCADE )

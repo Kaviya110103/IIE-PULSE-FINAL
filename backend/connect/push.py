@@ -43,9 +43,12 @@ def _send_push_tokens(tokens, title, body, route, data, token_model):
             ]
             if invalid:
                 token_model.objects.filter(token__in=invalid).delete()
+            if len(tickets) != len(batch):
+                logger.warning('Expo push returned %s tickets for %s tokens', len(tickets), len(batch))
             for ticket in tickets:
                 if ticket.get('status') == 'error':
-                    logger.warning('Expo push rejected a notification: %s', ticket.get('message'))
+                    logger.warning('Expo push rejected a notification: %s (%s)',
+                                   ticket.get('message') or 'No message', ticket.get('details') or {})
         except (requests.RequestException, ValueError):
             logger.exception('Student push delivery failed')
     return accepted

@@ -19,8 +19,12 @@ Notifications.setNotificationHandler({
 });
 
 export async function registerStudentPushNotifications() {
-  if (Platform.OS === "web" || !Device.isDevice) return;
-  if (!(await AsyncStorage.getItem("access_token"))) return;
+  if (Platform.OS === "web" || !Device.isDevice) return false;
+  if (Constants.appOwnership === "expo") {
+    console.info("Remote push requires a development build; Expo Go does not support it.");
+    return false;
+  }
+  if (!(await AsyncStorage.getItem("access_token"))) return false;
 
   if (Platform.OS === "android") {
     await Notifications.setNotificationChannelAsync("student-updates", {
@@ -34,17 +38,28 @@ export async function registerStudentPushNotifications() {
   const granted = permission.granted
     ? permission
     : await Notifications.requestPermissionsAsync();
-  if (!granted.granted) return;
+  if (!granted.granted) {
+    console.warn("Push permission was not granted.");
+    return false;
+  }
 
   const projectId = Constants.easConfig?.projectId ?? Constants.expoConfig?.extra?.eas?.projectId;
-  if (!projectId) return;
+  if (!projectId) {
+    console.warn("Expo project ID is missing; push token cannot be created.");
+    return false;
+  }
   const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
   await api.post("notifications/push-token/", { token, platform: Platform.OS });
   await AsyncStorage.setItem(REGISTERED_PUSH_TOKEN_KEY, token);
+  return true;
 }
 
 export async function registerPublicPushNotifications(publicSession: string) {
-  if (Platform.OS === "web" || !Device.isDevice || !publicSession) return;
+  if (Platform.OS === "web" || !Device.isDevice || !publicSession) return false;
+  if (Constants.appOwnership === "expo") {
+    console.info("Remote push requires a development build; Expo Go does not support it.");
+    return false;
+  }
   if (Platform.OS === "android") {
     await Notifications.setNotificationChannelAsync("student-updates", {
       name: "IIE updates", importance: Notifications.AndroidImportance.HIGH, sound: "default",
@@ -52,14 +67,21 @@ export async function registerPublicPushNotifications(publicSession: string) {
   }
   const permission = await Notifications.getPermissionsAsync();
   const granted = permission.granted ? permission : await Notifications.requestPermissionsAsync();
-  if (!granted.granted) return;
+  if (!granted.granted) {
+    console.warn("Push permission was not granted.");
+    return false;
+  }
   const projectId = Constants.easConfig?.projectId ?? Constants.expoConfig?.extra?.eas?.projectId;
-  if (!projectId) return;
+  if (!projectId) {
+    console.warn("Expo project ID is missing; push token cannot be created.");
+    return false;
+  }
   const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
   await api.post("notifications/public-push-token/", {
     token, platform: Platform.OS, public_session: publicSession,
   });
   await AsyncStorage.setItem(REGISTERED_PUBLIC_PUSH_TOKEN_KEY, token);
+  return true;
 }
 
 export async function unregisterPublicPushNotifications(publicSession: string) {

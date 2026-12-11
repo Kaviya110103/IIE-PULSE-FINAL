@@ -189,14 +189,14 @@ class StudentPushNotificationTests(TestCase):
 
     @patch('connect.api_views.queue_all_public_push')
     @patch('connect.api_views._push_enrolled_students')
-    def test_admin_csv_publication_waits_for_daily_challenge_push(self, enrolled_push, public_push):
+    def test_admin_csv_manual_publish_is_disabled(self, enrolled_push, public_push):
         from .models import Quiz
 
         admin = User.objects.create_superuser(username='publish-admin', password='secret')
         quiz = Quiz.objects.create(title='Aptitude skills', quiz_scope='admin_global', audience='both')
         self.client.force_authenticate(user=admin)
         result = self.client.patch(f'/api/quiz/{quiz.pk}/toggle-publish/', {}, format='json')
-        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.status_code, 400)
         enrolled_push.assert_not_called()
         public_push.assert_not_called()
 
@@ -1594,8 +1594,7 @@ class StudentChallengePhaseOneTests(TestCase):
         self.assertIn(staff_quiz.title, staff_titles)
         self.assertNotIn(admin_quiz.title, staff_titles)
 
-    @patch('connect.admin_practice.sync_admin_practice_challenges', return_value=(None, False))
-    def test_uploaded_question_bank_is_not_shown_as_full_practice_quiz(self, _sync):
+    def test_uploaded_question_bank_is_not_shown_as_full_practice_quiz(self):
         quiz = Quiz.objects.create(
             title='Skillset practice', quiz_scope='admin_global', audience='both', is_published=True
         )

@@ -36,7 +36,8 @@
 }
 .skillset-item { padding: 18px; }
 .skillset-item p { margin: 8px 0 18px; color: #b6c0b7; font-size: 14px; }
-.skillset-question { margin: 20px 0; padding: 18px; }
+.skillset-question { margin: 20px 0; padding: 24px; background: #1e2320; border-color: #687a59; box-shadow: inset 0 3px 0 #92b56f; }
+.skillset-question-text { margin: 8px 0 16px; color: #f4e2bc; font-size: 17px; font-weight: 600; line-height: 1.5; }
 .skillset-question legend {
   max-width: 100%;
   padding: 0 7px;
@@ -48,26 +49,31 @@
 }
 .skillset-option {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 12px;
   width: 100%;
   margin-top: 10px;
-  padding: 12px 14px;
+  padding: 14px 16px;
   border: 1px solid #414a43;
   border-radius: 6px;
-  background: #292e2a;
+  background: #282e2a;
   color: #edf0e9;
   line-height: 1.45;
   cursor: pointer;
+  text-align: left;
+  font: inherit;
 }
-.skillset-option:hover, .skillset-option.is-selected { border-color: #9cb599; background: #304137; }
-.skillset-option.is-correct { border-color: #69b886; background: #243c2d; }
-.skillset-option.is-wrong { border-color: #df817d; background: #402b2d; }
+.skillset-option:hover:not(:disabled) { border-color: #bbd09b; background: #334438; transform: translateX(3px); }
+.skillset-option.is-correct { border-color: #6de5a0; background: #1b593d; color: #fff; box-shadow: inset 4px 0 #8ef3b5; }
+.skillset-option.is-wrong { border-color: #ff8b85; background: #713435; color: #fff; box-shadow: inset 4px 0 #ffaaa3; }
+.skillset-option:disabled { cursor: default; opacity: 1; }
+.skillset-option-state { margin-left: auto; font-size: 13px; white-space: nowrap; }
 .skillset-feedback { display: grid; gap: 5px; margin-top: 12px !important; padding: 12px; border-radius: 6px; line-height: 1.45; }
-.skillset-feedback.is-correct { background: #243c2d; color: #b9ebc8; }
-.skillset-feedback.is-wrong { background: #402b2d; color: #ffd0ca; }
+.skillset-feedback.is-correct { border: 1px solid #58c991; background: #1d4b36; color: #e4ffed; }
+.skillset-feedback.is-wrong { border: 1px solid #ee817b; background: #5a3031; color: #fff0ed; }
 .skillset-option input { flex: 0 0 auto; margin: 3px 0 0; accent-color: #9fbc91; }
-.skillset-option-letter { flex: 0 0 auto; font-weight: 800; color: #c9dcb5; }
+.skillset-option-letter { display: grid; place-items: center; flex: 0 0 30px; height: 30px; border: 1px solid currentColor; border-radius: 4px; font-weight: 800; color: #c9dcb5; }
+.skillset-option.is-correct .skillset-option-letter, .skillset-option.is-wrong .skillset-option-letter { color: #fff; }
 .skillset-action {
   display: inline-flex;
   align-items: center;
@@ -89,6 +95,15 @@
 .skillset-action.is-secondary { background: transparent; color: #d5e6d0; }
 .skillset-action.is-secondary:hover:not(:disabled) { background: #29392d; }
 .skillset-result, .skillset-review { margin: 18px 0; padding: 16px; border-left: 4px solid #7fb58a; background: #20372a; }
+.skillset-result { display: flex; gap: 12px; flex-wrap: wrap; background: transparent; border: 0; padding: 0; }
+.skillset-result strong { min-width: 105px; padding: 11px 14px; border: 1px solid #566d57; border-radius: 5px; background: #25372a; text-align: center; }
+.skillset-result .skillset-score-good { color: #b7efc9; }
+.skillset-result .skillset-score-bad { color: #ffc6c0; border-color: #7a5050; background: #37292a; }
+.skillset-summary { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin: 20px 0; color: #cbd7cc; }
+.skillset-summary strong { color: #aee6bb; font-size: 30px; }
+.skillset-progress-counts { display: flex; gap: 18px; flex-wrap: wrap; margin: 12px 0; }
+.skillset-progress-counts strong:first-child { color: #aee6bb; }
+.skillset-progress-counts strong:last-child { color: #f2aaa3; }
 .skillset-result p, .skillset-review p { margin-top: 8px; line-height: 1.5; }
 .skillset-review.is-wrong { border-left-color: #e88a82; background: #3a2728; }
 .skillset-grid > p { color: #b6c0b7; }

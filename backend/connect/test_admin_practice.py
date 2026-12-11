@@ -1,141 +1,141 @@
-from datetime import datetime, time, timedelta
-from unittest.mock import patch
-
-from django.core import signing
-from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.utils import timezone
-from django.utils.crypto import salted_hmac
 from rest_framework.test import APIClient
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from .admin_practice import CHALLENGE_SOURCE_PREFIX, sync_admin_practice_challenges
-from .models import PracticePushDelivery, PublicPushToken, PublicUser, Quiz, QuizQuestion
-from .push import send_daily_practice_push
+from .models import Quiz, QuizQuestion, SkillsetProgress
+from .skillset_stream import result_page, stream_state
 
 
-class AdminPracticeTests(TestCase):
+class SkillsetStreamTests(TestCase):
     def setUp(self):
-        self.client = APIClient()
-        for title in ('First file', 'Second file'):
-            quiz = Quiz.objects.create(
-                title=title, quiz_scope='admin_global', audience='both',
-                is_published=True, publish_date=timezone.now(),
-            )
-            QuizQuestion.objects.bulk_create([
-                QuizQuestion(
-                    quiz=quiz, question_number=index, question_text=f'{title} question {index}',
-                    option_a='Correct', option_b='Wrong', option_c='Other', option_d='None',
-                    correct_answer='A', explanation=f'Reason {index}', marks=1,
-                ) for index in range(1, 121)
-            ])
-
-    def test_daily_challenge_uses_next_ten_per_file(self):
-        today = timezone.localdate()
-        day_one = timezone.make_aware(datetime.combine(today, time(10, 0)))
-        sync_admin_practice_challenges(now=day_one)
-        first = Quiz.objects.get(external_source_key=f'{CHALLENGE_SOURCE_PREFIX}1')
-        self.assertEqual(first.questions.count(), 60)
-        self.assertEqual({int(q.question_text.split()[-1]) for q in first.questions.all()}, set(range(1, 31)))
-        response = self.client.get('/api/quiz/practice/')
-        self.assertEqual([item['title'] for item in response.json()['results']], ['Day 1 Challenge'])
-        self.assertEqual(len(response.json()['results'][0]['questions']), 60)
-
-        sync_admin_practice_challenges(now=day_one + timedelta(days=1))
-        second = Quiz.objects.get(external_source_key=f'{CHALLENGE_SOURCE_PREFIX}2')
-        self.assertEqual(second.questions.count(), 60)
-        self.assertEqual({int(q.question_text.split()[-1]) for q in second.questions.all()}, set(range(31, 61)))
-        self.assertEqual(first.questions.count(), 60)
-
-    def test_public_user_can_submit_and_retake(self):
-        sync_admin_practice_challenges()
-        user = PublicUser.objects.create(
-            name='Practice User', username='practice-user', password=make_password('secret'),
-        )
-        token = signing.dumps({
-            'id': user.pk,
-            'credential': salted_hmac('public-session', user.password).hexdigest(),
-        }, salt='public-session')
-        item = self.client.get('/api/quiz/practice/', {'public_session': token}).json()['results'][0]
-        self.assertEqual(item['total_questions'], 60)
-        self.assertEqual(item['questions'][0]['explanation'], 'Reason ' + item['questions'][0]['question_text'].split()[-1])
-        payload = {
-            'public_session': token, 'practice_token': item['practice_token'],
-            'answers': {str(question['id']): 'A' for question in item['questions']},
-        }
-        for _ in range(2):
-            response = self.client.post(f"/api/quiz/practice/{item['id']}/submit/", payload, format='json')
-            self.assertEqual(response.status_code, 200, response.data)
-            self.assertEqual(response.data['score'], 60)
-
-    def test_legacy_google_challenges_are_hidden(self):
-        old = Quiz.objects.create(
-            title='Old sheet challenge', quiz_scope='admin_global', audience='both',
-            is_published=True, external_source_key='google-sheet:old:challenge:1',
-        )
-        listing = self.client.get('/api/quiz/practice/')
-        self.assertEqual(listing.status_code, 200)
-        self.assertFalse(Quiz.objects.get(pk=old.pk).is_published)
-        self.assertNotIn(old.pk, [item['id'] for item in listing.json()['results']])
-
-    def test_admin_csv_accepts_explanation_and_both_audiences(self):
-        admin = User.objects.create_superuser(username='csv-admin', password='secret')
-        self.client.force_authenticate(user=admin)
-        content = b'Questions,Option A,Option B,Option C,Option D,Correct Answer,Explanation\nChoose A,Yes,No,Maybe,Never,A,Because A is right\n'
-        response = self.client.post('/api/quiz/upload/', {
-            'title': 'New question file', 'audience': 'students',
-            'source_file': SimpleUploadedFile('questions.csv', content, content_type='text/csv'),
-        }, format='multipart')
-        self.assertEqual(response.status_code, 201, response.data)
-        quiz = Quiz.objects.get(pk=response.data['quiz_id'])
-        self.assertEqual(quiz.audience, 'both')
-        self.assertEqual(quiz.questions.get().explanation, 'Because A is right')
-
-    def test_first_login_publishes_before_ten_then_next_day_waits(self):
-        today = timezone.localdate()
-        early = timezone.make_aware(datetime.combine(today, time(8, 0)))
-        first, created = sync_admin_practice_challenges(now=early)
-        self.assertTrue(created)
-        self.assertEqual(first.total_questions, 60)
-        same, created = sync_admin_practice_challenges(now=early + timedelta(days=1))
-        self.assertFalse(created)
-        self.assertEqual(same.pk, first.pk)
-        second, created = sync_admin_practice_challenges(now=early + timedelta(days=1, hours=2))
-        self.assertTrue(created)
-        self.assertEqual(second.title, 'Day 2 Challenge')
-
-    @patch('connect.push._send_push_tokens', side_effect=lambda tokens, *_: tokens)
-    def test_daily_push_is_once_per_challenge_and_device(self, _send):
-        challenge, _ = sync_admin_practice_challenges()
-        user = PublicUser.objects.create(name='Push Learner', username='push-learner')
-        PublicPushToken.objects.create(public_user=user, token='ExponentPushToken[daily-test]', platform='android')
-        self.assertEqual(send_daily_practice_push(challenge), 1)
-        self.assertEqual(send_daily_practice_push(challenge), 0)
-        self.assertEqual(PracticePushDelivery.objects.count(), 1)
-
-    def test_three_files_contribute_twenty_questions_each(self):
-        source = Quiz.objects.create(
-            title='Third file', quiz_scope='admin_global', audience='both',
+        self.quiz = Quiz.objects.create(
+            title='First CSV', quiz_scope='admin_global', audience='both',
             is_published=True, publish_date=timezone.now(),
         )
-        QuizQuestion.objects.bulk_create([
-            QuizQuestion(
-                quiz=source, question_number=index, question_text=f'Third question {index}',
-                option_a='A', option_b='B', option_c='C', option_d='D', correct_answer='A',
-            ) for index in range(1, 61)
-        ])
-        challenge, created = sync_admin_practice_challenges()
-        self.assertTrue(created)
-        counts = [challenge.questions.filter(question_text__startswith=prefix).count()
-                  for prefix in ('First file', 'Second file', 'Third')]
-        self.assertEqual(counts, [20, 20, 20])
+        for number in range(1, 4):
+            QuizQuestion.objects.create(
+                quiz=self.quiz, question_number=number,
+                question_text=f'Question {number}', option_a='Yes',
+                option_b='No', option_c='Maybe', option_d='Other',
+                correct_answer='A', explanation='Because yes', marks=1,
+            )
 
-    @patch('connect.push._send_push_tokens', side_effect=[[], ['ExponentPushToken[retry-test]']])
-    def test_failed_push_is_retryable(self, _send):
-        challenge, _ = sync_admin_practice_challenges()
-        user = PublicUser.objects.create(name='Retry Learner', username='retry-learner')
-        PublicPushToken.objects.create(public_user=user, token='ExponentPushToken[retry-test]')
-        self.assertEqual(send_daily_practice_push(challenge), 0)
-        self.assertEqual(send_daily_practice_push(challenge), 1)
-        self.assertEqual(PracticePushDelivery.objects.count(), 1)
+    def test_answer_feedback_and_idempotent_count(self):
+        first = stream_state('student:123')
+        self.assertNotIn('correct_answer', first['question'])
+        answered = stream_state('student:123', 'answer', 'B')
+        self.assertEqual(answered['wrong_count'], 1)
+        self.assertEqual(answered['question']['correct_answer'], 'A')
+        self.assertEqual(answered['question']['explanation'], 'Because yes')
+        self.assertEqual(stream_state('student:123', 'answer', 'A')['wrong_count'], 1)
+        following = stream_state('student:123', 'next')
+        self.assertNotEqual(following['question']['id'], first['question']['id'])
+
+    def test_unique_round_ends_with_results_and_one_wrong_only_retry(self):
+        key = 'student:round'
+        seen = set()
+        for index in range(3):
+            current = stream_state(key)
+            question_id = current['question']['id']
+            self.assertNotIn(question_id, seen)
+            seen.add(question_id)
+            answered = stream_state(key, 'answer', 'B' if index == 0 else 'A')
+            if index < 2:
+                self.assertFalse(answered['can_end'])
+                stream_state(key, 'next')
+        self.assertTrue(answered['can_end'])
+        ended = stream_state(key, 'end')
+        self.assertEqual(ended['phase'], 'completed')
+        self.assertIsNone(ended['question'])
+        self.assertEqual(ended['percentage'], 66.7)
+        self.assertTrue(ended['has_retry'])
+        self.assertEqual(len(result_page(key)['results']), 3)
+
+        retry = stream_state(key, 'retry')
+        self.assertEqual(retry['phase'], 'retry')
+        self.assertEqual(retry['question']['id'], next(
+            record.question_id for record in SkillsetProgress.objects.get(learner_key=key).answer_records.all()
+            if record.primary_selected == 'B'
+        ))
+        retried = stream_state(key, 'answer', 'A')
+        self.assertTrue(retried['can_finish_retry'])
+        finished = stream_state(key, 'finish_retry')
+        self.assertEqual(finished['final_percentage'], 100)
+        self.assertFalse(finished['has_retry'])
+        self.assertEqual(result_page(key)['results'][0]['explanation'], 'Because yes')
+        with self.assertRaisesMessage(ValueError, 'complete'):
+            stream_state(key, 'next')
+
+    def test_cannot_end_before_answering_every_question(self):
+        key = 'student:early'
+        stream_state(key)
+        with self.assertRaisesMessage(ValueError, 'Complete every question'):
+            stream_state(key, 'end')
+
+    def test_next_requires_answer_and_added_csv_joins_stream(self):
+        first = stream_state('public:456')
+        with self.assertRaisesMessage(ValueError, 'Answer this question'):
+            stream_state('public:456', 'next')
+        second_file = Quiz.objects.create(
+            title='Second CSV', quiz_scope='admin_global', audience='both',
+            is_published=True, publish_date=timezone.now(),
+        )
+        new_question = QuizQuestion.objects.create(
+            quiz=second_file, question_number=1, question_text='New question',
+            option_a='Yes', option_b='No', option_c='Maybe', option_d='Other',
+            correct_answer='A', explanation='New reason', marks=1,
+        )
+        observed = {first['question']['id']}
+        for _ in range(3):
+            stream_state('public:456', 'answer', 'A')
+            following = stream_state('public:456', 'next')
+            observed.add(following['question']['id'])
+        self.assertIn(new_question.id, observed)
+        self.assertEqual(SkillsetProgress.objects.get(learner_key='public:456').correct_count, 3)
+
+    def test_listing_exposes_one_entry_without_total(self):
+        response = APIClient().get('/api/quiz/practice/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data['results']), 1)
+        self.assertNotIn('total_questions', response.data['results'][0])
+
+    @patch('connect.api_views._practice_learner')
+    def test_progress_is_read_only_and_persists_after_answer(self, learner):
+        learner.return_value = (SimpleNamespace(pk=123), None, [])
+        client = APIClient()
+        first = client.get('/api/quiz/practice/progress/')
+        self.assertEqual(first.status_code, 200)
+        self.assertFalse(first.data['started'])
+        self.assertFalse(SkillsetProgress.objects.filter(learner_key='student:123').exists())
+
+        stream_state('student:123')
+        stream_state('student:123', 'answer', 'A')
+        resumed = client.get('/api/quiz/practice/progress/')
+        self.assertTrue(resumed.data['started'])
+        self.assertEqual(resumed.data['correct_count'], 1)
+        self.assertEqual(resumed.data['wrong_count'], 0)
+    def test_admin_csv_upload_is_available_without_publish_or_assignment(self):
+        admin = User.objects.create_superuser('skillset-admin', 'admin@example.com', 'password')
+        client = APIClient()
+        client.force_authenticate(user=admin)
+        source = SimpleUploadedFile(
+            'questions.csv',
+            b'Questions,Option A,Option B,Option C,Option D,Correct Answer,Explanation\n'
+            b'Fresh question,Yes,No,Maybe,Other,A,Because yes\n',
+            content_type='text/csv',
+        )
+        response = client.post('/api/quiz/upload/', {'title': 'Fresh bank', 'source_file': source}, format='multipart')
+        self.assertEqual(response.status_code, 201, response.data)
+        bank = Quiz.objects.get(pk=response.data['quiz_id'])
+        self.assertTrue(bank.is_published)
+        self.assertIsNone(bank.scheduled_publish_at)
+        self.assertEqual(bank.audience, 'both')
+        self.assertEqual(bank.quiz_scope, 'admin_global')
+        self.assertEqual(bank.questions.count(), 1)
+        delete_response = client.delete(f'/api/quiz/{bank.pk}/delete/')
+        self.assertEqual(delete_response.status_code, 204)
+        self.assertFalse(Quiz.objects.filter(pk=bank.pk).exists())

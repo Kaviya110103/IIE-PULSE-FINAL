@@ -2246,6 +2246,7 @@ function PracticeModule() {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [quizzes, setQuizzes] = useState<PracticeQuizItem[]>([]);
+  const [progress, setProgress] = useState<{ started: boolean; completed: boolean; correct_count: number; wrong_count: number } | null>(null);
   const [error, setError] = useState("");
 
   const loadPracticeQuizzes = async (silent = false) => {
@@ -2257,6 +2258,10 @@ function PracticeModule() {
         params: guest?.public_session ? { public_session: guest.public_session } : {},
       });
       setQuizzes(response.data?.results || []);
+      const progressResponse = await api.get("/quiz/practice/progress/", {
+        params: guest?.public_session ? { public_session: guest.public_session } : {},
+      }).catch(() => null);
+      if (progressResponse) setProgress(progressResponse.data);
     } catch (err: any) {
       setError(err?.response?.data?.error || "Skillset quizzes not loaded.");
     } finally {
@@ -2287,12 +2292,8 @@ function PracticeModule() {
             <View style={styles.practiceHeroCopy}>
               <ThemedText style={styles.practiceHeroTitle}>Skillset Hub</ThemedText>
               <ThemedText style={styles.practiceHeroText}>
-                Attend daily 60-question challenges and review your results.
+                Answer questions at your own pace. Feedback appears after each answer.
               </ThemedText>
-            </View>
-            <View style={styles.practiceHeroCount}>
-              <ThemedText style={styles.practiceHeroCountValue}>{quizzes.length}</ThemedText>
-              <ThemedText style={styles.practiceHeroCountLabel}>Challenges</ThemedText>
             </View>
           </View>
 
@@ -2319,19 +2320,10 @@ function PracticeModule() {
                 {!!quiz.description && (
                   <ThemedText style={styles.practiceDescription}>{quiz.description}</ThemedText>
                 )}
-                <View style={styles.practiceMetaGrid}>
-                  <View style={styles.practiceMeta}>
-                    <Ionicons name="help-circle-outline" size={15} color="#5523D2" />
-                    <ThemedText style={styles.practiceMetaText}>{quiz.total_questions} Questions</ThemedText>
-                  </View>
-                  <View style={styles.practiceMeta}>
-                    <Ionicons name="time-outline" size={15} color="#5523D2" />
-                  </View>
-                  <View style={styles.practiceMeta}>
-                    <Ionicons name="ribbon-outline" size={15} color="#15803D" />
-                    <ThemedText style={[styles.practiceMetaText, styles.practicePassText]}>Pass {quiz.passing_marks}%</ThemedText>
-                  </View>
-                </View>
+                {progress?.started && <View style={{ flexDirection: "row", gap: 16, marginBottom: 12 }}>
+                  <ThemedText style={{ color: "#15803D", fontWeight: "700" }}>{progress.correct_count} Correct</ThemedText>
+                  <ThemedText style={{ color: "#B94444", fontWeight: "700" }}>{progress.wrong_count} Wrong</ThemedText>
+                </View>}
                 <Pressable
                   style={[
                     styles.practiceStartButton,
@@ -2346,7 +2338,7 @@ function PracticeModule() {
                   }
                 >
                   <ThemedText style={styles.practiceStartText}>
-                    {available ? quiz.completed ? "Retake Challenge" : "Start Challenge" : "Complete Previous Challenge"}
+                    {available ? progress?.completed ? "View Result" : progress?.started ? "Continue Practice" : "Start Practice" : "Unavailable"}
                   </ThemedText>
                   <View style={styles.practiceStartIcon}>
                     <Ionicons name={available ? "arrow-forward" : "lock-closed-outline"} size={18} color="#5523D2" />
