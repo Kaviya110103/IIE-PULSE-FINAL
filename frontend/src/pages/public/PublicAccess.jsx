@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import RegistrationConsent from '../../components/RegistrationConsent'
 import { useLocation, useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
