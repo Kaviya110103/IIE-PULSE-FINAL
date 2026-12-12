@@ -1,11 +1,31 @@
 """One non-repeating skillset round, followed by one wrong-answer retry."""
 
 import random
+from datetime import timedelta
 
 from django.core.paginator import Paginator
 from django.db import models, transaction
+from django.utils import timezone
 
 from .models import QuizQuestion, SkillsetAnswer, SkillsetProgress
+
+PUBLIC_QUESTION_LIMIT = 30
+PUBLIC_WINDOW = timedelta(hours=12)
+
+
+def public_limit_state(progress, now=None):
+    if not progress or not progress.learner_key.startswith('public:'):
+        return {'locked': False, 'unlock_at': None, 'questions_remaining': None}
+    now = now or timezone.now()
+    started = progress.public_window_started_at
+    active = bool(started and now < started + PUBLIC_WINDOW)
+    count = progress.public_window_answer_count if active else 0
+    locked = count >= PUBLIC_QUESTION_LIMIT
+    return {
+        'locked': locked,
+        'unlock_at': (started + PUBLIC_WINDOW).isoformat() if locked else None,
+        'questions_remaining': max(0, PUBLIC_QUESTION_LIMIT - count),
+    }
 
 
 def _question_ids():
@@ -55,6 +75,12 @@ def stream_state(learner_key, action=None, answer=None):
         ids = _question_ids()
         active_ids = set(ids)
         phase = progress.phase
+        is_public = learner_key.startswith('public:')
+        if is_public and progress.public_window_started_at and timezone.now() >= progress.public_window_started_at + PUBLIC_WINDOW:
+            progress.public_window_started_at = None
+            progress.public_window_answer_count = 0
+            progress.public_unlock_notified_at = None
+        limit = public_limit_state(progress)
         if phase not in ('primary', 'retry', 'completed'):
             phase = progress.phase = 'primary'
 
@@ -83,6 +109,8 @@ def stream_state(learner_key, action=None, answer=None):
             if answer not in ('A', 'B', 'C', 'D'):
                 raise ValueError('Select an answer from A to D.')
             if not progress.selected_answer:
+                if phase == 'primary' and limit['locked']:
+                    raise ValueError('Your 30-question practice limit has been reached. Please return after 12 hours.')
                 question = QuizQuestion.objects.get(pk=progress.current_question_id)
                 record = _snapshot(progress, question)
                 field = 'primary_selected' if phase == 'primary' else 'retry_selected'
@@ -90,6 +118,11 @@ def stream_state(learner_key, action=None, answer=None):
                     setattr(record, field, answer)
                     record.save(update_fields=[field])
                     if phase == 'primary':
+                        if is_public:
+                            if progress.public_window_started_at is None:
+                                progress.public_window_started_at = timezone.now()
+                                progress.public_unlock_notified_at = None
+                            progress.public_window_answer_count += 1
                         if answer == question.correct_answer:
                             progress.correct_count += 1
                         else:
@@ -102,6 +135,8 @@ def stream_state(learner_key, action=None, answer=None):
         elif action == 'next':
             if progress.current_question_id and not progress.selected_answer:
                 raise ValueError('Answer this question before continuing.')
+            if phase == 'primary' and limit['locked']:
+                raise ValueError('Your 30-question practice limit has been reached. Please return after 12 hours.')
             progress.current_question_id = None
             progress.selected_answer = ''
         elif action in ('end', 'finish_retry'):
@@ -116,11 +151,11 @@ def stream_state(learner_key, action=None, answer=None):
             progress.current_question_id = None
             progress.selected_answer = ''
             progress.save()
-            return {**_summary(progress), 'question': None, 'can_end': False, 'can_finish_retry': False}
+            return {**_summary(progress), **public_limit_state(progress), 'question': None, 'can_end': False, 'can_finish_retry': False}
         elif action not in (None, 'retry'):
             raise ValueError('Invalid practice action.')
 
-        if phase != 'completed' and progress.current_question_id is None:
+        if phase != 'completed' and progress.current_question_id is None and not (phase == 'primary' and limit['locked']):
             remaining = [pk for pk in _ordered(pool, learner_key) if pk not in seen]
             if remaining:
                 progress.current_question_id = remaining[0]
@@ -142,7 +177,7 @@ def stream_state(learner_key, action=None, answer=None):
                 question_data['explanation'] = question.explanation or ''
         round_done = bool(pool) and not (pool - seen) and bool(progress.selected_answer or not question)
         return {
-            **_summary(progress), 'question': question_data,
+            **_summary(progress), **public_limit_state(progress), 'question': question_data,
             'can_end': phase == 'primary' and round_done,
             'can_finish_retry': phase == 'retry' and round_done,
         }

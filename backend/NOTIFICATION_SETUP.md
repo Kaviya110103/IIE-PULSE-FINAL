@@ -18,7 +18,18 @@ dates; restarting or rerunning the job does not repeat a sent milestone.
 
 All other student pushes are triggered by their successful API actions.
 
-Practice Your Skillset is one continuous question stream. Admin CSV uploads
-make questions available immediately and queue a push for registered students
-and public users. Remove any old `publish_daily_practice` cron entry; it no
-longer publishes challenges.
+Public Skillset unlock reminders require a recurring server job. Run this
+command every minute (or every 5 minutes if a small delay is acceptable):
+
+```sh
+python manage.py send_public_practice_unlocks
+```
+
+It sends one push after a public learner's 12-hour, 30-question lock expires.
+The job is safe to rerun; it skips windows already notified and users without
+a registered push token. Run migrations before enabling the job.
+
+Practice Your Skillset is a continuous question stream. Publishing an admin
+CSV bank makes its questions available immediately and queues a push to
+enrolled students and public users. Remove the former `publish_daily_practice`
+cron entry from deployment; there is no timed challenge release.

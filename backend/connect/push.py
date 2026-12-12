@@ -5,7 +5,7 @@ import threading
 import requests
 from django.db import transaction
 
-from .models import Batches, PracticePushDelivery, PublicPushToken, SessionNotification, StudentPushToken, Students
+from .models import Batches, PublicPushToken, SessionNotification, StudentPushToken, Students
 
 
 logger = logging.getLogger(__name__)
@@ -20,7 +20,41 @@ def send_student_push(user_ids, title, body, route, data=None):
 
 def send_public_push(public_user_ids, title, body, route, data=None):
     tokens = list(PublicPushToken.objects.filter(public_user_id__in=set(public_user_ids)).values_list('token', flat=True))
-    _send_push_tokens(tokens, title, body, route, data, PublicPushToken)
+    return _send_push_tokens(tokens, title, body, route, data, PublicPushToken)
+
+
+def send_due_public_practice_unlocks(now=None):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from .models import PublicUser, SkillsetProgress
+
+    now = now or timezone.now()
+    due = SkillsetProgress.objects.filter(
+        learner_key__startswith='public:', public_window_answer_count__gte=30,
+        public_window_started_at__lte=now - timedelta(hours=12),
+        public_unlock_notified_at__isnull=True,
+    ).values_list('pk', flat=True)
+    sent = 0
+    for progress_id in due.iterator():
+        with transaction.atomic():
+            progress = SkillsetProgress.objects.select_for_update().get(pk=progress_id)
+            if progress.public_unlock_notified_at or not progress.public_window_started_at or progress.public_window_started_at > now - timedelta(hours=12):
+                continue
+            try:
+                public_user_id = int(progress.learner_key.removeprefix('public:'))
+            except ValueError:
+                continue
+            if not PublicUser.objects.filter(pk=public_user_id, enrolled_student__isnull=True).exists():
+                continue
+            if send_public_push([public_user_id], 'Continue your practice',
+                                'Your next 30 skillset questions are ready. Pick up where you left off!',
+                                '/welcome'):
+                progress.public_unlock_notified_at = now
+                progress.save(update_fields=['public_unlock_notified_at'])
+                sent += 1
+    return sent
 
 
 def _send_push_tokens(tokens, title, body, route, data, token_model):
@@ -54,39 +88,6 @@ def _send_push_tokens(tokens, title, body, route, data, token_model):
     return accepted
 
 
-def send_daily_practice_push(challenge, tokens=None):
-    """Send once per challenge/device; failed Expo tickets remain retryable."""
-    if challenge is None:
-        return 0
-    title = 'New Practice Your Skillset challenge'
-    body = f'{challenge.title} is ready with {challenge.total_questions} questions.'
-    sent = 0
-    for model in (StudentPushToken, PublicPushToken):
-        candidates = model.objects.filter(token__in=tokens) if tokens is not None else model.objects.all()
-        values = list(candidates.values_list('token', flat=True))
-        already = set(PracticePushDelivery.objects.filter(
-            challenge=challenge, token__in=values,
-        ).values_list('token', flat=True))
-        pending = [token for token in values if token not in already]
-        if not pending:
-            continue
-        accepted = _send_push_tokens(pending, title, body, '/welcome', {'module': 'practice'}, model)
-        PracticePushDelivery.objects.bulk_create([
-            PracticePushDelivery(challenge=challenge, token=token) for token in accepted
-        ], ignore_conflicts=True)
-        sent += len(accepted)
-    return sent
-
-
-def queue_daily_practice_push(challenge, tokens=None):
-    if challenge is None:
-        return
-    token_list = tuple(tokens) if tokens is not None else None
-    def dispatch():
-        threading.Thread(
-            target=send_daily_practice_push, args=(challenge, token_list), daemon=True,
-        ).start()
-    transaction.on_commit(dispatch)
 
 
 def queue_student_push(user_ids, title, body, route, data=None):

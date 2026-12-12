@@ -7249,19 +7249,19 @@ def practice_result(request):
 @permission_classes([AllowAny])
 def practice_progress(request):
     from .models import SkillsetProgress
+    from .skillset_stream import public_limit_state
 
     student, public_user, _ = _practice_learner(request)
     if not student and not public_user:
         return Response({'error': 'Sign in to practice your skillset.'}, status=403)
     learner_key = f'public:{public_user.pk}' if public_user else f'student:{student.pk}'
-    progress = SkillsetProgress.objects.filter(learner_key=learner_key).values(
-        'current_question_id', 'correct_count', 'wrong_count', 'phase',
-    ).first()
+    progress = SkillsetProgress.objects.filter(learner_key=learner_key).first()
     return Response({
-        'started': bool(progress and (progress['current_question_id'] or progress['correct_count'] or progress['wrong_count'])),
-        'correct_count': progress['correct_count'] if progress else 0,
-        'wrong_count': progress['wrong_count'] if progress else 0,
-        'completed': bool(progress and progress['phase'] == 'completed'),
+        'started': bool(progress and (progress.current_question_id or progress.correct_count or progress.wrong_count)),
+        'correct_count': progress.correct_count if progress else 0,
+        'wrong_count': progress.wrong_count if progress else 0,
+        'completed': bool(progress and progress.phase == 'completed'),
+        **public_limit_state(progress),
     })
 
 
@@ -8608,6 +8608,9 @@ def student_push_token(request):
         token=token, defaults={'user': request.user, 'platform': platform},
     )
     PublicPushToken.objects.filter(token=token).delete()
+    if request.data.get('welcome_on_login') is True:
+        queue_student_push([request.user.id], 'Welcome to IIE Pulse',
+                           'Welcome back! Your learning journey continues here.', '/welcome')
     return Response({'registered': True})
 
 
@@ -8636,16 +8639,15 @@ def public_push_token(request):
         return Response({'error': 'Invalid device platform.'}, status=400)
     previous_public = PublicPushToken.objects.filter(token=token).first()
     previous_student = StudentPushToken.objects.filter(token=token).first()
-    created = not previous_public or previous_public.public_user_id != public_user.id
     if (previous_public and previous_public.public_user_id != public_user.id) or previous_student:
         PracticePushDelivery.objects.filter(token=token).delete()
     PublicPushToken.objects.update_or_create(
         token=token, defaults={'public_user': public_user, 'platform': platform},
     )
     StudentPushToken.objects.filter(token=token).delete()
-    if created:
+    if request.data.get('welcome_on_login') is True:
         queue_public_push([public_user.id], 'Welcome to IIE Pulse',
-                          'Your learning journey starts here. Explore skillset practice, events, and updates.',
+                          'Welcome back! Explore skillset practice, events, and updates.',
                           '/welcome')
     return Response({'registered': True})
 

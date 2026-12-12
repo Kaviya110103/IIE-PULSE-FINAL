@@ -131,6 +131,89 @@ class SheetPracticeIntegrationTests(TestCase):
         self.assertFalse(self.client.get('/api/quiz/practice/').json()['results'][0]['completed'])
 
 
+class PublicSkillsetLimitTests(TestCase):
+    def setUp(self):
+        from .models import Quiz, QuizQuestion
+
+        quiz = Quiz.objects.create(title='Open practice', quiz_scope='admin_global', is_published=True)
+        QuizQuestion.objects.bulk_create([
+            QuizQuestion(quiz=quiz, question_number=i, question_text=f'Question {i}',
+                         option_a='Yes', option_b='No', correct_answer='A')
+            for i in range(1, 33)
+        ])
+
+    def test_public_limit_unlocks_after_twelve_hours(self):
+        from .skillset_stream import stream_state
+
+        key = 'public:123'
+        state = stream_state(key)
+        for number in range(30):
+            self.assertIsNotNone(state['question'])
+            state = stream_state(key, 'answer', 'A')
+            if number < 29:
+                state = stream_state(key, 'next')
+        self.assertTrue(state['locked'])
+        self.assertEqual(state['questions_remaining'], 0)
+        with self.assertRaises(ValueError):
+            stream_state(key, 'next')
+        from .models import SkillsetProgress
+        started = SkillsetProgress.objects.get(learner_key=key).public_window_started_at
+        with patch('connect.skillset_stream.timezone.now', return_value=started + timedelta(hours=12, seconds=1)):
+            state = stream_state(key, 'next')
+            self.assertFalse(state['locked'])
+            self.assertEqual(state['questions_remaining'], 30)
+            self.assertIsNotNone(state['question'])
+            state = stream_state(key, 'answer', 'A')
+            self.assertEqual(state['questions_remaining'], 29)
+
+    def test_enrolled_student_has_no_question_limit(self):
+        from .skillset_stream import stream_state
+
+        key = 'student:456'
+        state = stream_state(key)
+        for _ in range(31):
+            state = stream_state(key, 'answer', 'A')
+            self.assertFalse(state['locked'])
+            self.assertIsNone(state['questions_remaining'])
+            state = stream_state(key, 'next')
+        self.assertIsNotNone(state['question'])
+
+    @patch('connect.push.send_public_push')
+    def test_unlock_push_is_once_per_public_window(self, send_push):
+        from .models import PublicUser, SkillsetProgress
+        from .push import send_due_public_practice_unlocks
+
+        public = PublicUser.objects.create(name='Practice Learner', username='practice-learner', password=make_password('secret'))
+        started = timezone.now() - timedelta(hours=12, minutes=1)
+        progress = SkillsetProgress.objects.create(
+            learner_key=f'public:{public.pk}', public_window_started_at=started,
+            public_window_answer_count=30,
+        )
+        send_push.return_value = []
+        self.assertEqual(send_due_public_practice_unlocks(), 0)
+        progress.refresh_from_db()
+        self.assertIsNone(progress.public_unlock_notified_at)
+        send_push.return_value = ['ExponentPushToken[practice-device]']
+        self.assertEqual(send_due_public_practice_unlocks(), 1)
+        self.assertEqual(send_due_public_practice_unlocks(), 0)
+        self.assertEqual(send_push.call_count, 2)
+        self.assertEqual(send_push.call_args.args[0], [public.pk])
+
+    @patch('connect.push.send_public_push')
+    def test_unlock_push_waits_twelve_hours(self, send_push):
+        from .models import PublicUser, SkillsetProgress
+        from .push import send_due_public_practice_unlocks
+
+        public = PublicUser.objects.create(name='Waiting Learner', username='waiting-learner', password=make_password('secret'))
+        started = timezone.now() - timedelta(hours=11, minutes=59)
+        SkillsetProgress.objects.create(
+            learner_key=f'public:{public.pk}', public_window_started_at=started,
+            public_window_answer_count=30,
+        )
+        self.assertEqual(send_due_public_practice_unlocks(now=started + timedelta(hours=11, minutes=59)), 0)
+        send_push.assert_not_called()
+
+
 class StudentPushNotificationTests(TestCase):
     def setUp(self):
         from .models import Students
@@ -163,7 +246,7 @@ class StudentPushNotificationTests(TestCase):
         self.assertFalse(StudentPushToken.objects.filter(token=self.token).exists())
 
     @patch('connect.api_views.queue_public_push')
-    def test_public_push_token_requires_signed_session_and_welcomes_once(self, welcome):
+    def test_public_push_token_welcomes_on_login_only(self, welcome):
         from django.core import signing
         from django.utils.crypto import salted_hmac
         from .models import PublicPushToken, PublicUser
@@ -183,22 +266,25 @@ class StudentPushNotificationTests(TestCase):
         self.assertEqual(self.client.post(url, payload).status_code, 200)
         self.assertEqual(PublicPushToken.objects.get(token=self.token).public_user, public)
         self.assertEqual(self.client.post(url, payload).status_code, 200)
+        welcome.assert_not_called()
+        self.assertEqual(self.client.post(url, {**payload, 'welcome_on_login': True}, format='json').status_code, 200)
+        welcome.assert_called_once()
+        self.assertEqual(self.client.post(url, payload).status_code, 200)
         welcome.assert_called_once()
         self.assertEqual(self.client.delete(url, payload, format='json').status_code, 204)
         self.assertFalse(PublicPushToken.objects.filter(token=self.token).exists())
 
-    @patch('connect.api_views.queue_all_public_push')
-    @patch('connect.api_views._push_enrolled_students')
-    def test_admin_csv_manual_publish_is_disabled(self, enrolled_push, public_push):
-        from .models import Quiz
-
-        admin = User.objects.create_superuser(username='publish-admin', password='secret')
-        quiz = Quiz.objects.create(title='Aptitude skills', quiz_scope='admin_global', audience='both')
-        self.client.force_authenticate(user=admin)
-        result = self.client.patch(f'/api/quiz/{quiz.pk}/toggle-publish/', {}, format='json')
-        self.assertEqual(result.status_code, 400)
-        enrolled_push.assert_not_called()
-        public_push.assert_not_called()
+    @patch('connect.api_views.queue_student_push')
+    def test_enrolled_student_push_welcomes_on_login_only(self, welcome):
+        url = '/api/notifications/push-token/'
+        payload = {'token': self.token, 'platform': 'android'}
+        self.assertEqual(self.client.post(url, payload).status_code, 200)
+        welcome.assert_not_called()
+        self.assertEqual(self.client.post(url, {**payload, 'welcome_on_login': True}, format='json').status_code, 200)
+        welcome.assert_called_once()
+        self.assertEqual(welcome.call_args.args[0], [self.user.id])
+        self.assertEqual(self.client.post(url, payload).status_code, 200)
+        welcome.assert_called_once()
 
     @patch('connect.api_views.queue_student_push')
     def test_admin_announcement_push_respects_student_audience(self, queue):

@@ -16,6 +16,7 @@ import {
 import * as DocumentPicker from "expo-document-picker";
 import { Ionicons } from "@expo/vector-icons";
 import api from "@/services/api";
+import { ENROLLMENT_FORM_URL, PRACTICE_LOCK_MESSAGE, practiceIsLocked, practiceTimeLeft } from "@/services/practiceLimit";
 
 type QuizQuestion = {
   id: number;
@@ -78,6 +79,7 @@ type StreamState = {
   retry_correct_count: number; retry_wrong_count: number; percentage: number;
   final_percentage: number; phase: "primary" | "retry" | "completed";
   can_end: boolean; can_finish_retry: boolean; has_retry: boolean;
+  locked: boolean; unlock_at: string | null; questions_remaining: number | null;
 };
 type StreamReview = {
   question_text: string; option_a: string; option_b: string; option_c: string; option_d: string;
@@ -91,6 +93,8 @@ function PracticeStreamScreen() {
   const [busy, setBusy] = useState(true);
   const [resultLoading, setResultLoading] = useState(false);
   const [error, setError] = useState("");
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
   const loadResult = async (page = 1) => {
     setResultLoading(true);
     try {
@@ -133,6 +137,7 @@ function PracticeStreamScreen() {
   };
   const question = state?.question;
   const selected = question?.selected_answer;
+  const locked = state?.phase === "primary" && practiceIsLocked(state, now);
   const questionNumber = state?.phase === "retry"
     ? (state.retry_correct_count || 0) + (state.retry_wrong_count || 0) + (selected ? 0 : 1)
     : (state?.correct_count || 0) + (state?.wrong_count || 0) + (selected ? 0 : 1);
@@ -140,6 +145,7 @@ function PracticeStreamScreen() {
     <TouchableOpacity onPress={() => router.back()}><Text style={{ color: "#D7C5FF", fontSize: 16 }}>Back to Skillset</Text></TouchableOpacity>
     <Text style={{ color: "#FFFFFF", fontSize: 25, fontWeight: "700" }}>{state?.phase === "completed" ? "Challenge Result" : state?.phase === "retry" ? "Second Chance" : "Practice Your Skillset"}</Text>
     {state && <View style={{ flexDirection: "row", gap: 12 }}><View style={{ flex: 1, padding: 13, backgroundColor: "#1F4631", borderRadius: 6, borderWidth: 1, borderColor: "#428F61" }}><Text style={{ color: "#A8F5BF", fontWeight: "800" }}>{state.correct_count} Correct</Text></View><View style={{ flex: 1, padding: 13, backgroundColor: "#482B30", borderRadius: 6, borderWidth: 1, borderColor: "#A05258" }}><Text style={{ color: "#FFC1BF", fontWeight: "800" }}>{state.wrong_count} Wrong</Text></View></View>}
+    {locked && state?.unlock_at && <View style={{ padding: 16, borderRadius: 6, borderWidth: 1, borderColor: "#BA965D", backgroundColor: "#302920", gap: 8 }}><Text style={{ color: "#F5DBA5", fontWeight: "800" }}>Practice paused · {practiceTimeLeft(state.unlock_at, now)} remaining</Text><Text style={{ color: "#E7DDCE" }}>{PRACTICE_LOCK_MESSAGE}</Text><TouchableOpacity onPress={() => Alert.alert("Join IIE", "Complete enrollment for unlimited skillset practice. Our counsellor can help you get started.", [{ text: "Cancel", style: "cancel" }, { text: "Register", onPress: () => Linking.openURL(ENROLLMENT_FORM_URL) }])} style={{ alignSelf: "flex-start", paddingVertical: 9, paddingHorizontal: 14, borderRadius: 5, backgroundColor: "#80664A" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Join IIE</Text></TouchableOpacity></View>}
     {busy && !state && <ActivityIndicator color="#B28DFF" />}
     {!!error && <Text style={{ color: "#FF9A91" }}>{error}</Text>}
     {state?.phase === "completed" && <View style={{ gap: 14 }}>
@@ -168,7 +174,8 @@ function PracticeStreamScreen() {
     </View>}
     {state?.can_end && <TouchableOpacity disabled={busy} onPress={() => advance("end")} style={{ padding: 15, borderRadius: 8, backgroundColor: "#18815A", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>End Challenge</Text></TouchableOpacity>}
     {state?.can_finish_retry && <TouchableOpacity disabled={busy} onPress={() => advance("finish_retry")} style={{ padding: 15, borderRadius: 8, backgroundColor: "#18815A", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Finish Second Chance</Text></TouchableOpacity>}
-    {!!selected && !state?.can_end && !state?.can_finish_retry && <TouchableOpacity disabled={busy} onPress={() => advance("next")} style={{ padding: 15, borderRadius: 8, backgroundColor: "#6533D7", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Next question</Text></TouchableOpacity>}
+    {!!selected && !state?.can_end && !state?.can_finish_retry && <TouchableOpacity disabled={busy || !!locked} onPress={() => advance("next")} style={{ padding: 15, borderRadius: 8, backgroundColor: locked ? "#56524D" : "#6533D7", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>{locked ? "Practice locked" : "Next question"}</Text></TouchableOpacity>}
+    {state?.phase === "primary" && !question && !locked && <TouchableOpacity disabled={busy} onPress={async () => { try { const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null"); const response = await api.get("/quiz/practice/stream/", { params: guest?.public_session ? { public_session: guest.public_session } : {} }); setState(response.data); } catch { setError("Could not continue practice."); } }} style={{ padding: 15, borderRadius: 8, backgroundColor: "#6533D7", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Continue Practice</Text></TouchableOpacity>}
   </ScrollView>;
 }
 function AttemptScreen() {

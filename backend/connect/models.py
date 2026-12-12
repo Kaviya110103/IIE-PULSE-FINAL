@@ -526,6 +526,9 @@ class PublicPracticeResult(models.Model):
 
 class SkillsetProgress(models.Model):
     learner_key = models.CharField(max_length=120, unique=True)
+    public_window_started_at = models.DateTimeField(null=True, blank=True)
+    public_window_answer_count = models.PositiveIntegerField(default=0)
+    public_unlock_notified_at = models.DateTimeField(null=True, blank=True)
     seen_question_ids = models.JSONField(default=list)
     current_question_id = models.PositiveBigIntegerField(null=True, blank=True)
     selected_answer = models.CharField(max_length=1, blank=True)
@@ -1037,12 +1040,12 @@ class PublicPushToken(models.Model):
 
 
 class PracticeQuestionCursor(models.Model):
-    source = models.OneToOneField('Quiz', on_delete=models.CASCADE, related_name='practice_cursor')
+    source = models.OneToOneField('Quiz', on_delete=models.CASCADE, related_name='practice_cursor', db_constraint=False)
     next_offset = models.PositiveIntegerField(default=0)
 
 
 class PracticePushDelivery(models.Model):
-    challenge = models.ForeignKey('Quiz', on_delete=models.CASCADE)
+    challenge = models.ForeignKey('Quiz', on_delete=models.CASCADE, db_constraint=False)
     token = models.CharField(max_length=255)
     sent_at = models.DateTimeField(auto_now_add=True)
 

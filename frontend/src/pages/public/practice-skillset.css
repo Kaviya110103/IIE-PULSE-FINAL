@@ -113,3 +113,6 @@
   .skillset-question { padding: 14px; }
   .skillset-question legend { font-size: 15px; }
 }
+.skillset-lock { border: 1px solid #ad8551; border-radius: 6px; background: #29251e; color: #f5e4bd; padding: 16px; margin: 14px 0; }
+.skillset-lock p { margin: 8px 0 14px; color: #e0d5c6; }
+.skillset-lock .skillset-action { display: inline-flex; text-decoration: none; }

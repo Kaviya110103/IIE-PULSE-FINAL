@@ -17,6 +17,14 @@ const branchOptions = [
 ]
 
 const sourceOptions = ['Google', 'Facebook', 'Instagram', 'LinkedIn', 'Friends', 'Others']
+const enrollmentFormUrl = 'https://forms.gle/nKXHiEnnZHZeegig7'
+const practiceLockMessage = 'You can continue practicing after 12 hours, or join IIE for unlimited access.'
+const practiceTimeLeft = (unlockAt, now) => {
+  const seconds = Math.max(0, Math.ceil((new Date(unlockAt).getTime() - now) / 1000))
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  return `${hours}h ${String(minutes).padStart(2, '0')}m ${String(seconds % 60).padStart(2, '0')}s`
+}
 
 const accessStyles = `
   .public-access { min-height: 100vh; background: #f4f7fb; color: #10213a; font-family: 'Public Sans', Arial, sans-serif; }
@@ -284,6 +292,8 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
   const [result, setResult] = useState(null)
   const [resultLoading, setResultLoading] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer) }, [])
   const loadResult = async (page = 1) => {
     setResultLoading(true)
     try {
@@ -312,7 +322,7 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
     try {
       const response = await api.get('/quiz/practice/stream/', { params: user?.public_session ? { public_session: user.public_session } : {} })
       setStream(response.data)
-      setProgress({ started: true, completed: response.data.phase === 'completed', correct_count: response.data.correct_count, wrong_count: response.data.wrong_count })
+      setProgress({ started: true, completed: response.data.phase === 'completed', correct_count: response.data.correct_count, wrong_count: response.data.wrong_count, locked: response.data.locked, unlock_at: response.data.unlock_at })
       if (response.data.phase === 'completed') loadResult()
     } catch (error) { toast.error(getApiErrorMessage(error) || 'Could not load skillset questions') }
     finally { setBusy(false) }
@@ -323,7 +333,7 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
     try {
       const response = await api.post('/quiz/practice/stream/', { action, ...(answer ? { answer } : {}), ...(user?.public_session ? { public_session: user.public_session } : {}) })
       setStream(response.data)
-      setProgress({ started: true, completed: response.data.phase === 'completed', correct_count: response.data.correct_count, wrong_count: response.data.wrong_count })
+      setProgress({ started: true, completed: response.data.phase === 'completed', correct_count: response.data.correct_count, wrong_count: response.data.wrong_count, locked: response.data.locked, unlock_at: response.data.unlock_at })
       if (response.data.phase === 'completed') loadResult()
       if (action === 'retry') setResult(null)
     } catch (error) { toast.error(getApiErrorMessage(error) || 'Could not save your answer') }
@@ -331,6 +341,9 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
   }
   const question = stream?.question
   const selected = question?.selected_answer
+  const lockSource = stream || progress
+  const locked = !!(lockSource?.locked && new Date(lockSource.unlock_at).getTime() > now && stream?.phase !== 'completed')
+  const lockNotice = locked && <div className="skillset-lock" role="status"><strong>Practice paused · {practiceTimeLeft(lockSource.unlock_at, now)} remaining</strong><p>{practiceLockMessage}</p><a href={enrollmentFormUrl} target="_blank" rel="noreferrer" className="skillset-action is-secondary">Join IIE</a></div>
   const questionNumber = stream?.phase === 'retry'
     ? (stream.retry_correct_count || 0) + (stream.retry_wrong_count || 0) + (selected ? 0 : 1)
     : (stream?.correct_count || 0) + (stream?.wrong_count || 0) + (selected ? 0 : 1)
@@ -339,6 +352,7 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
     {stream ? <>
       <div className="skillset-attempt-head"><h3>{stream.phase === 'completed' ? 'Challenge Result' : stream.phase === 'retry' ? 'Second Chance' : 'Keep practicing'}</h3><button className="skillset-action is-secondary" type="button" onClick={() => setStream(null)}>Back</button></div>
       <div className="skillset-result" role="status"><strong className="skillset-score-good">{stream.correct_count} Correct</strong><strong className="skillset-score-bad">{stream.wrong_count} Wrong</strong></div>
+      {lockNotice}
       {stream.phase === 'completed' && <>
         <div className="skillset-summary"><strong>{stream.final_percentage}%</strong><span>{stream.retry_correct_count ? `First round ${stream.percentage}% · ${stream.retry_correct_count} corrected on second chance` : `First round ${stream.percentage}%`}</span></div>
         {stream.has_retry && <button className="skillset-action" type="button" disabled={busy} onClick={() => advance('retry')}>Retry Wrong Answers</button>}
@@ -359,8 +373,9 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
       </fieldset>}
       {stream.can_end && <button className="skillset-action" type="button" disabled={busy} onClick={() => advance('end')}>End Challenge</button>}
       {stream.can_finish_retry && <button className="skillset-action" type="button" disabled={busy} onClick={() => advance('finish_retry')}>Finish Second Chance</button>}
-      {selected && !stream.can_end && !stream.can_finish_retry && <button className="skillset-action" type="button" disabled={busy} onClick={() => advance('next')}>Next question</button>}
-    </> : <div className="skillset-grid">{(providedLoading ?? loading) ? <p>Loading practice...</p> : quizzes.length ? <article className="skillset-item"><h3>Practice Your Skillset</h3><p>Answer questions at your own pace.</p>{progress?.started && <div className="skillset-progress-counts" role="status"><strong>{progress.correct_count} Correct</strong><strong>{progress.wrong_count} Wrong</strong></div>}<button className="skillset-action" type="button" disabled={busy} onClick={start}>{busy ? 'Loading...' : progress?.completed ? 'View Result' : progress?.started ? 'Continue Practice' : 'Start Practice'}</button></article> : <p>No skillset questions published yet.</p>}</div>}
+      {selected && !stream.can_end && !stream.can_finish_retry && <button className="skillset-action" type="button" disabled={busy || locked} onClick={() => advance('next')}>{locked ? 'Practice locked' : 'Next question'}</button>}
+      {!question && stream.phase === 'primary' && !locked && <button className="skillset-action" type="button" disabled={busy} onClick={start}>Continue Practice</button>}
+    </> : <div className="skillset-grid">{(providedLoading ?? loading) ? <p>Loading practice...</p> : quizzes.length ? <article className="skillset-item"><h3>Practice Your Skillset</h3><p>Answer questions at your own pace.</p>{progress?.started && <div className="skillset-progress-counts" role="status"><strong>{progress.correct_count} Correct</strong><strong>{progress.wrong_count} Wrong</strong></div>}{lockNotice}<button className="skillset-action" type="button" disabled={busy || locked} onClick={start}>{locked ? 'Practice locked' : busy ? 'Loading...' : progress?.completed ? 'View Result' : progress?.started ? 'Continue Practice' : 'Start Practice'}</button></article> : <p>No skillset questions published yet.</p>}</div>}
   </section>
 }
 

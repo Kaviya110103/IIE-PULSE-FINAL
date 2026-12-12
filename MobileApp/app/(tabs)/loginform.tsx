@@ -1,6 +1,8 @@
 import { ThemedText } from "@/components/themed-text";
 import { ThemedView } from "@/components/themed-view";
 import { loginGuest, loginUser, requestPasswordResetOtp, resetStudentPassword } from "@/services/api";
+import { registerPublicPushNotifications, registerStudentPushNotifications } from "@/services/pushNotifications";
+import { showLoginWelcomeNotification } from "@/services/loginWelcomeNotification";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
@@ -124,6 +126,13 @@ export default function LoginForm() {
       const publicResult = await loginGuest(username, cleanPassword);
 
       if (publicResult.success) {
+        void showLoginWelcomeNotification(publicResult.data?.name || "", publicResult.data?.user_type === "student")
+          .catch(error => console.warn("Login welcome notification failed:", error));
+        if (publicResult.data?.user_type === "student") {
+          void registerStudentPushNotifications().catch(error => console.warn("Push registration failed:", error));
+        } else if (publicResult.data?.public_session) {
+          void registerPublicPushNotifications(publicResult.data.public_session).catch(error => console.warn("Push registration failed:", error));
+        }
         router.replace("/dashboard" as any);
         return;
       }
@@ -144,6 +153,10 @@ export default function LoginForm() {
       await AsyncStorage.setItem("student_id", user.student_id || "");
       await AsyncStorage.setItem("student_pk", String(user.student_pk || ""));
       await AsyncStorage.setItem("student_name", user.name || "");
+
+      void showLoginWelcomeNotification(user.name || "", true)
+        .catch(error => console.warn("Login welcome notification failed:", error));
+      void registerStudentPushNotifications().catch(error => console.warn("Push registration failed:", error));
 
       router.replace("/dashboard" as any);
     } catch (error: any) {
