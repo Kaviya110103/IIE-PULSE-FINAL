@@ -1,65 +1,94 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
 import * as Device from "expo-device";
-import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
 import api from "@/services/api";
 
 const REGISTERED_PUSH_TOKEN_KEY = "registered_student_push_token";
 const REGISTERED_PUBLIC_PUSH_TOKEN_KEY = "registered_public_push_token";
+type NotificationModule = typeof import("expo-notifications");
+type NotificationResponse = import("expo-notifications").NotificationResponse;
+let notificationModule: Promise<NotificationModule> | null = null;
 
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-  }),
-});
+async function loadNotifications() {
+  if (Platform.OS === "web" || Constants.appOwnership === "expo") return null;
+  if (!notificationModule) {
+    notificationModule = import("expo-notifications").then(notifications => {
+      notifications.setNotificationHandler({
+        handleNotification: async () => ({
+          shouldShowBanner: true,
+          shouldShowList: true,
+          shouldPlaySound: true,
+          shouldSetBadge: false,
+        }),
+      });
+      return notifications;
+    });
+  }
+  return notificationModule;
+}
 
-export async function registerStudentPushNotifications() {
-  if (Platform.OS === "web" || !Device.isDevice) return;
-  if (!(await AsyncStorage.getItem("access_token"))) return;
+export async function registerStudentPushNotifications(welcomeOnLogin = false) {
+  if (Platform.OS === "web" || !Device.isDevice) return false;
+  const notifications = await loadNotifications();
+  if (!notifications) return false;
+  if (!(await AsyncStorage.getItem("access_token"))) return false;
 
   if (Platform.OS === "android") {
-    await Notifications.setNotificationChannelAsync("student-updates", {
+    await notifications.setNotificationChannelAsync("student-updates", {
       name: "Student updates",
-      importance: Notifications.AndroidImportance.HIGH,
+      importance: notifications.AndroidImportance.HIGH,
       sound: "default",
     });
   }
 
-  const permission = await Notifications.getPermissionsAsync();
+  const permission = await notifications.getPermissionsAsync();
   const granted = permission.granted
     ? permission
-    : await Notifications.requestPermissionsAsync();
-  if (!granted.granted) return;
+    : await notifications.requestPermissionsAsync();
+  if (!granted.granted) {
+    console.warn("Push permission was not granted.");
+    return false;
+  }
 
   const projectId = Constants.easConfig?.projectId ?? Constants.expoConfig?.extra?.eas?.projectId;
-  if (!projectId) return;
-  const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
-  await api.post("notifications/push-token/", { token, platform: Platform.OS });
+  if (!projectId) {
+    console.warn("Expo project ID is missing; push token cannot be created.");
+    return false;
+  }
+  const token = (await notifications.getExpoPushTokenAsync({ projectId })).data;
+  await api.post("notifications/push-token/", { token, platform: Platform.OS, welcome_on_login: welcomeOnLogin });
   await AsyncStorage.setItem(REGISTERED_PUSH_TOKEN_KEY, token);
+  return true;
 }
 
-export async function registerPublicPushNotifications(publicSession: string) {
-  if (Platform.OS === "web" || !Device.isDevice || !publicSession) return;
+export async function registerPublicPushNotifications(publicSession: string, welcomeOnLogin = false) {
+  if (Platform.OS === "web" || !Device.isDevice || !publicSession) return false;
+  const notifications = await loadNotifications();
+  if (!notifications) return false;
   if (Platform.OS === "android") {
-    await Notifications.setNotificationChannelAsync("student-updates", {
-      name: "IIE updates", importance: Notifications.AndroidImportance.HIGH, sound: "default",
+    await notifications.setNotificationChannelAsync("student-updates", {
+      name: "IIE updates", importance: notifications.AndroidImportance.HIGH, sound: "default",
     });
   }
-  const permission = await Notifications.getPermissionsAsync();
-  const granted = permission.granted ? permission : await Notifications.requestPermissionsAsync();
-  if (!granted.granted) return;
+  const permission = await notifications.getPermissionsAsync();
+  const granted = permission.granted ? permission : await notifications.requestPermissionsAsync();
+  if (!granted.granted) {
+    console.warn("Push permission was not granted.");
+    return false;
+  }
   const projectId = Constants.easConfig?.projectId ?? Constants.expoConfig?.extra?.eas?.projectId;
-  if (!projectId) return;
-  const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+  if (!projectId) {
+    console.warn("Expo project ID is missing; push token cannot be created.");
+    return false;
+  }
+  const token = (await notifications.getExpoPushTokenAsync({ projectId })).data;
   await api.post("notifications/public-push-token/", {
-    token, platform: Platform.OS, public_session: publicSession,
+    token, platform: Platform.OS, public_session: publicSession, welcome_on_login: welcomeOnLogin,
   });
   await AsyncStorage.setItem(REGISTERED_PUBLIC_PUSH_TOKEN_KEY, token);
+  return true;
 }
 
 export async function unregisterPublicPushNotifications(publicSession: string) {
@@ -85,7 +114,11 @@ export async function unregisterStudentPushNotifications() {
 }
 
 export function subscribeToStudentPushTaps(onRoute: (route: string) => void) {
-  const open = (response: Notifications.NotificationResponse) => {
+  let disposed = false;
+  let removeListener: (() => void) | undefined;
+  void loadNotifications().then(notifications => {
+    if (!notifications || disposed) return;
+    const open = (response: NotificationResponse) => {
     const route = response.notification.request.content.data?.route;
     const allowedRoutes = new Set([
       "/announcement", "/studentdesk", "/feestatus", "/leavehistory",
@@ -103,10 +136,12 @@ export function subscribeToStudentPushTaps(onRoute: (route: string) => void) {
     } else {
       onRoute(route);
     }
-  };
-  const listener = Notifications.addNotificationResponseReceivedListener(open);
-  Notifications.getLastNotificationResponseAsync().then(response => {
-    if (response) open(response);
-  }).catch(() => {});
-  return () => listener.remove();
+    };
+    const listener = notifications.addNotificationResponseReceivedListener(open);
+    removeListener = () => listener.remove();
+    notifications.getLastNotificationResponseAsync().then(response => {
+      if (!disposed && response) open(response);
+    }).catch(() => {});
+  }).catch(error => console.warn("Notification listener unavailable:", error));
+  return () => { disposed = true; removeListener?.(); };
 }

@@ -39,7 +39,7 @@ from connect.student_counts import (
     completed_students_for_staff,
     completed_students_queryset,
 )
-from connect.push import EXPO_TOKEN_RE, queue_all_public_push, queue_public_push, queue_student_push, queue_daily_practice_push
+from connect.push import EXPO_TOKEN_RE, queue_all_public_push, queue_public_push, queue_student_push
 # Add this import at the top with your other imports
 from django.contrib.auth.decorators import login_required
 from datetime import datetime, timedelta
@@ -6632,6 +6632,7 @@ def process_counselor_leave(request, pk):
 def _publish_due_quizzes():
     now = timezone.now()
     due = Quiz.objects.filter(
+        quiz_scope='staff_batch',
         is_published=False,
         scheduled_publish_at__isnull=False,
         scheduled_publish_at__lte=now,
@@ -6916,7 +6917,8 @@ def upload_quiz(request):
             source_file=file,
             total_questions=len(questions),
             total_marks=sum(item['marks'] for item in questions),
-            is_published=False,
+            is_published=is_admin_upload,
+            publish_date=timezone.now() if is_admin_upload else None,
             start_date=start_at,
             end_date=end_at,
         )
@@ -6925,8 +6927,12 @@ def upload_quiz(request):
             for question in questions
         ])
 
+    if is_admin_upload:
+        _push_enrolled_students('New skillset questions', 'New questions are ready in Practice Your Skillset.', '/welcome')
+        queue_all_public_push('New skillset questions', 'New questions are ready in Practice Your Skillset.', '/welcome')
+
     return Response({
-        'message': 'Quiz uploaded. Publish it from Manage Quizzes.' if is_admin_upload else 'Quiz uploaded. Assign it to batches from Manage Quizzes.',
+        'message': 'Skillset questions are available to everyone.' if is_admin_upload else 'Quiz uploaded. Assign it to batches from Manage Quizzes.',
         'quiz_ids': [quiz.id],
         'quiz_id': quiz.id,
         'questions': len(questions),
@@ -7105,43 +7111,7 @@ def quiz_result(request, attempt_id):
 @api_view(['PATCH'])
 @permission_classes([IsAuthenticated])
 def toggle_quiz_publish(request, quiz_id):
-    try:
-        quiz = Quiz.objects.get(id=quiz_id)
-        if quiz.quiz_scope != 'admin_global':
-            return Response({'error': 'Staff quizzes are published by assigning batches.'}, status=400)
-        if quiz.external_source_key:
-            return Response({'error': 'Linked practice sheets are managed in Google Sheets.'}, status=403)
-        if not (request.user.is_superuser or request.user.is_staff):
-            try:
-                emp = Employee.objects.get(user=request.user)
-            except Employee.DoesNotExist:
-                return Response({'error': 'Employee not found'}, status=404)
-            if quiz.created_by_id != emp.id:
-                return Response({'error': 'You can update only your uploaded quizzes.'}, status=403)
-        action = str(request.data.get('action') or '').strip().lower()
-        if action == 'schedule':
-            scheduled_at = request.data.get('scheduled_at')
-            if not scheduled_at:
-                return Response({'error': 'Schedule date and time are required.'}, status=400)
-            try:
-                scheduled_at = datetime.fromisoformat(str(scheduled_at).replace('Z', '+00:00'))
-                if timezone.is_naive(scheduled_at):
-                    scheduled_at = timezone.make_aware(scheduled_at)
-            except ValueError:
-                return Response({'error': 'Invalid schedule date and time.'}, status=400)
-            if scheduled_at <= timezone.now():
-                return Response({'error': 'Schedule time must be in the future.'}, status=400)
-            quiz.is_published = False
-            quiz.scheduled_publish_at = scheduled_at
-        else:
-            quiz.is_published = not quiz.is_published
-            quiz.scheduled_publish_at = None
-            if quiz.is_published:
-                quiz.publish_date = timezone.now()
-        quiz.save()
-        return Response({'is_published': quiz.is_published, 'scheduled_publish_at': quiz.scheduled_publish_at})
-    except Quiz.DoesNotExist:
-        return Response({'error': 'Not found'}, status=404)
+    return Response({'error': 'Admin CSV questions are available immediately after upload. Scheduling and manual publishing are no longer used.'}, status=400)
 
 
 
@@ -7230,55 +7200,68 @@ def _practice_learner(request):
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def practice_quizzes(request):
-    """Skillset quizzes for public users and authenticated students."""
+    """Expose one continuous practice entry, regardless of CSV file count."""
     _publish_due_quizzes()
-    from .admin_practice import CHALLENGE_SOURCE_PREFIX, sync_admin_practice_challenges
-    import random
+    available = QuizQuestion.objects.filter(
+        quiz__quiz_scope='admin_global', quiz__is_published=True,
+        quiz__external_source_key__isnull=True,
+    ).exists()
+    return Response({'results': [{'id': 0, 'title': 'Practice Your Skillset', 'status': 'available'}] if available else []})
 
-    Quiz.objects.filter(external_source_key__startswith='google-sheet:', is_published=True).update(is_published=False)
-    Quiz.objects.filter(external_source_key__startswith='admin-upload:challenge:', is_published=True).update(is_published=False)
-    challenge, created = sync_admin_practice_challenges()
-    if created:
-        queue_daily_practice_push(challenge)
-    student, public_user, usernames = _practice_learner(request)
-    audiences = ['public_users', 'both']
-    if student:
-        audiences = ['students', 'both']
-    quizzes = Quiz.objects.filter(
-        quiz_scope='admin_global',
-        audience__in=audiences,
-        is_published=True,
-    ).prefetch_related('questions').order_by('-created_at')
-    challenges = sorted(
-        (quiz for quiz in quizzes if (quiz.external_source_key or '').startswith(CHALLENGE_SOURCE_PREFIX)),
-        key=lambda quiz: int(quiz.external_source_key[len(CHALLENGE_SOURCE_PREFIX):]),
-    )
-    completed_ids = set()
-    if student or public_user:
-        learner_filter = Q(username__in=usernames)
-        if public_user:
-            learner_filter |= Q(public_user=public_user)
-        completed_ids = set(PublicPracticeResult.objects.filter(learner_filter, quiz_id__in=[quiz.pk for quiz in challenges]).values_list('quiz_id', flat=True))
-    results = []
-    for index, quiz in enumerate(challenges):
-        available = True
-        item = _serialize_quiz_with_questions(quiz, questions_override=[])
-        item['challenge_number'] = index + 1
-        item['completed'] = quiz.pk in completed_ids
-        item['status'] = 'available' if available else 'locked'
-        item['total_questions'] = quiz.total_questions
-        item['total_marks'] = quiz.total_marks
-        if available:
-            pool = list(quiz.questions.all())
-            random.shuffle(pool)
-            item.update(_serialize_quiz_with_questions(quiz, include_answers=True, questions_override=pool))
-            item['practice_token'] = signing.dumps({
-                'quiz': quiz.pk, 'version': quiz.external_source_hash,
-                'questions': [question.pk for question in pool],
-            }, salt='sheet-practice-attempt')
-        results.append(item)
+
+@api_view(['GET', 'POST'])
+@permission_classes([AllowAny])
+def practice_stream(request):
+    from .skillset_stream import stream_state
+
+    student, public_user, _ = _practice_learner(request)
+    if not student and not public_user:
+        return Response({'error': 'Sign in to practice your skillset.'}, status=403)
+    learner_key = f'public:{public_user.pk}' if public_user else f'student:{student.pk}'
+    action = str(request.data.get('action') or '') if request.method == 'POST' else None
+    if action not in (None, 'answer', 'next', 'end', 'retry', 'finish_retry'):
+        return Response({'error': 'Invalid practice action.'}, status=400)
+    try:
+        return Response(stream_state(learner_key, action, str(request.data.get('answer') or '').upper()))
+    except ValueError as exc:
+        return Response({'error': str(exc)}, status=400)
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def practice_result(request):
+    from .skillset_stream import result_page
+
+    student, public_user, _ = _practice_learner(request)
+    if not student and not public_user:
+        return Response({'error': 'Sign in to view skillset results.'}, status=403)
+    learner_key = f'public:{public_user.pk}' if public_user else f'student:{student.pk}'
+    try:
+        page = int(request.query_params.get('page') or 1)
+        if page < 1:
+            raise ValueError('Invalid page.')
+        return Response(result_page(learner_key, page))
+    except ValueError as exc:
+        return Response({'error': str(exc)}, status=400)
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def practice_progress(request):
+    from .models import SkillsetProgress
+    from .skillset_stream import public_limit_state
+
+    student, public_user, _ = _practice_learner(request)
+    if not student and not public_user:
+        return Response({'error': 'Sign in to practice your skillset.'}, status=403)
+    learner_key = f'public:{public_user.pk}' if public_user else f'student:{student.pk}'
+    progress = SkillsetProgress.objects.filter(learner_key=learner_key).first()
     return Response({
-        'results': results,
+        'started': bool(progress and (progress.current_question_id or progress.correct_count or progress.wrong_count)),
+        'correct_count': progress.correct_count if progress else 0,
+        'wrong_count': progress.wrong_count if progress else 0,
+        'completed': bool(progress and progress.phase == 'completed'),
+        **public_limit_state(progress),
     })
 
 
@@ -7459,12 +7442,12 @@ def public_user_logout(request):
 @permission_classes([AllowAny])
 def submit_practice_quiz(request, quiz_id):
     """Score a public practice quiz without requiring student authentication."""
-    from .admin_practice import CHALLENGE_SOURCE_PREFIX
+    CHALLENGE_SOURCE_PREFIX = 'admin-daily:challenge:'
     try:
         quiz = Quiz.objects.get(id=quiz_id, batch__isnull=True, quiz_scope='admin_global', is_published=True)
     except Quiz.DoesNotExist:
         return Response({'error': 'Practice quiz not found'}, status=404)
-    if (quiz.external_source_key or '').startswith('google-sheet:'):
+    if quiz.external_source_key:
         return Response({'error': 'Practice quiz not found'}, status=404)
 
     student, session_public_user, usernames = _practice_learner(request)
@@ -8625,9 +8608,9 @@ def student_push_token(request):
         token=token, defaults={'user': request.user, 'platform': platform},
     )
     PublicPushToken.objects.filter(token=token).delete()
-    from .admin_practice import sync_admin_practice_challenges
-    challenge, created = sync_admin_practice_challenges()
-    queue_daily_practice_push(challenge, None if created else [token])
+    if request.data.get('welcome_on_login') is True:
+        queue_student_push([request.user.id], 'Welcome to IIE Pulse',
+                           'Welcome back! Your learning journey continues here.', '/welcome')
     return Response({'registered': True})
 
 
@@ -8656,20 +8639,16 @@ def public_push_token(request):
         return Response({'error': 'Invalid device platform.'}, status=400)
     previous_public = PublicPushToken.objects.filter(token=token).first()
     previous_student = StudentPushToken.objects.filter(token=token).first()
-    created = not previous_public or previous_public.public_user_id != public_user.id
     if (previous_public and previous_public.public_user_id != public_user.id) or previous_student:
         PracticePushDelivery.objects.filter(token=token).delete()
     PublicPushToken.objects.update_or_create(
         token=token, defaults={'public_user': public_user, 'platform': platform},
     )
     StudentPushToken.objects.filter(token=token).delete()
-    if created:
+    if request.data.get('welcome_on_login') is True:
         queue_public_push([public_user.id], 'Welcome to IIE Pulse',
-                          'Your learning journey starts here. Explore skillset practice, events, and updates.',
+                          'Welcome back! Explore skillset practice, events, and updates.',
                           '/welcome')
-    from .admin_practice import sync_admin_practice_challenges
-    challenge, newly_published = sync_admin_practice_challenges()
-    queue_daily_practice_push(challenge, None if newly_published else [token])
     return Response({'registered': True})
 
 

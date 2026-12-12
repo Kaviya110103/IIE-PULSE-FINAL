@@ -14,7 +14,9 @@ import {
   View,
 } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
+import { Ionicons } from "@expo/vector-icons";
 import api from "@/services/api";
+import { ENROLLMENT_FORM_URL, PRACTICE_LOCK_MESSAGE, practiceIsLocked, practiceTimeLeft } from "@/services/practiceLimit";
 
 type QuizQuestion = {
   id: number;
@@ -67,7 +69,114 @@ const PUBLIC_PRACTICE_RESULTS_KEY = "public_practice_results";
 export default function App() {
   const { mode } = useLocalSearchParams();
   if (!showPracticeSkillset && [mode].flat().includes("practice")) return <Redirect href="/welcome" />;
+  if ([mode].flat().includes("practice")) return <PracticeStreamScreen />;
   return <AttemptScreen />;
+}
+
+type StreamQuestion = QuizQuestion & { selected_answer?: string };
+type StreamState = {
+  question: StreamQuestion | null; correct_count: number; wrong_count: number;
+  retry_correct_count: number; retry_wrong_count: number; percentage: number;
+  final_percentage: number; phase: "primary" | "retry" | "completed";
+  can_end: boolean; can_finish_retry: boolean; has_retry: boolean;
+  locked: boolean; unlock_at: string | null; questions_remaining: number | null;
+};
+type StreamReview = {
+  question_text: string; option_a: string; option_b: string; option_c: string; option_d: string;
+  selected_answer: string; retry_selected: string; correct_answer: string; explanation: string; is_correct: boolean;
+};
+type StreamResult = { results: StreamReview[]; next_page: number | null };
+
+function PracticeStreamScreen() {
+  const [state, setState] = useState<StreamState | null>(null);
+  const [result, setResult] = useState<StreamResult | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [resultLoading, setResultLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
+  const loadResult = async (page = 1) => {
+    setResultLoading(true);
+    try {
+      const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null");
+      const response = await api.get("/quiz/practice/result/", { params: { page, ...(guest?.public_session ? { public_session: guest.public_session } : {}) } });
+      setResult(current => page > 1 && current
+        ? { ...response.data, results: [...current.results, ...response.data.results] }
+        : response.data);
+    } catch (err: any) { setError(err?.response?.data?.error || "Could not load results."); }
+    finally { setResultLoading(false); }
+  };
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null");
+        const response = await api.get("/quiz/practice/stream/", { params: guest?.public_session ? { public_session: guest.public_session } : {} });
+        if (mounted) {
+          setState(response.data);
+          if (response.data.phase === "completed") loadResult();
+        }
+      } catch (err: any) {
+        if (mounted) setError(err?.response?.data?.error || "Could not load practice questions.");
+      } finally { if (mounted) setBusy(false); }
+    })();
+    return () => { mounted = false; };
+  }, []);
+  const advance = async (action: "answer" | "next" | "end" | "retry" | "finish_retry", answer?: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null");
+      const response = await api.post("/quiz/practice/stream/", { action, ...(answer ? { answer } : {}), ...(guest?.public_session ? { public_session: guest.public_session } : {}) });
+      setState(response.data);
+      if (response.data.phase === "completed") loadResult();
+      if (action === "retry") setResult(null);
+      setError("");
+    } catch (err: any) { setError(err?.response?.data?.error || "Could not save your answer."); }
+    finally { setBusy(false); }
+  };
+  const question = state?.question;
+  const selected = question?.selected_answer;
+  const locked = state?.phase === "primary" && practiceIsLocked(state, now);
+  const questionNumber = state?.phase === "retry"
+    ? (state.retry_correct_count || 0) + (state.retry_wrong_count || 0) + (selected ? 0 : 1)
+    : (state?.correct_count || 0) + (state?.wrong_count || 0) + (selected ? 0 : 1);
+  return <ScrollView style={{ flex: 1, backgroundColor: "#111713" }} contentContainerStyle={{ padding: 20, gap: 18, paddingBottom: 48 }}>
+    <TouchableOpacity onPress={() => router.back()}><Text style={{ color: "#D7C5FF", fontSize: 16 }}>Back to Skillset</Text></TouchableOpacity>
+    <Text style={{ color: "#FFFFFF", fontSize: 25, fontWeight: "700" }}>{state?.phase === "completed" ? "Challenge Result" : state?.phase === "retry" ? "Second Chance" : "Practice Your Skillset"}</Text>
+    {state && <View style={{ flexDirection: "row", gap: 12 }}><View style={{ flex: 1, padding: 13, backgroundColor: "#1F4631", borderRadius: 6, borderWidth: 1, borderColor: "#428F61" }}><Text style={{ color: "#A8F5BF", fontWeight: "800" }}>{state.correct_count} Correct</Text></View><View style={{ flex: 1, padding: 13, backgroundColor: "#482B30", borderRadius: 6, borderWidth: 1, borderColor: "#A05258" }}><Text style={{ color: "#FFC1BF", fontWeight: "800" }}>{state.wrong_count} Wrong</Text></View></View>}
+    {locked && state?.unlock_at && <View style={{ padding: 16, borderRadius: 6, borderWidth: 1, borderColor: "#BA965D", backgroundColor: "#302920", gap: 8 }}><Text style={{ color: "#F5DBA5", fontWeight: "800" }}>Practice paused · {practiceTimeLeft(state.unlock_at, now)} remaining</Text><Text style={{ color: "#E7DDCE" }}>{PRACTICE_LOCK_MESSAGE}</Text><TouchableOpacity onPress={() => Alert.alert("Join IIE", "Complete enrollment for unlimited skillset practice. Our counsellor can help you get started.", [{ text: "Cancel", style: "cancel" }, { text: "Register", onPress: () => Linking.openURL(ENROLLMENT_FORM_URL) }])} style={{ alignSelf: "flex-start", paddingVertical: 9, paddingHorizontal: 14, borderRadius: 5, backgroundColor: "#80664A" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Join IIE</Text></TouchableOpacity></View>}
+    {busy && !state && <ActivityIndicator color="#B28DFF" />}
+    {!!error && <Text style={{ color: "#FF9A91" }}>{error}</Text>}
+    {state?.phase === "completed" && <View style={{ gap: 14 }}>
+      <Text style={{ color: "#7EE0A1", fontSize: 30, fontWeight: "700" }}>{state.final_percentage}%</Text>
+      <Text style={{ color: "#D3D8DF" }}>First round: {state.percentage}%{state.retry_correct_count ? ` · ${state.retry_correct_count} corrected on second chance` : ""}</Text>
+      {state.has_retry && <TouchableOpacity disabled={busy} onPress={() => advance("retry")} style={{ padding: 15, borderRadius: 8, backgroundColor: "#6533D7", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Retry Wrong Answers</Text></TouchableOpacity>}
+      {resultLoading && !result && <ActivityIndicator color="#B28DFF" />}
+      {result?.results.map((item, index) => <View key={`${item.question_text}-${index}`} style={{ padding: 16, borderRadius: 8, borderLeftWidth: 3, borderLeftColor: item.is_correct ? "#39B97A" : "#EC6666", backgroundColor: "#202329", gap: 6 }}>
+        <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Question {index + 1}: {item.question_text}</Text>
+        <Text style={{ color: item.is_correct ? "#7EE0A1" : "#FF9A91" }}>First answer: {item.selected_answer ? `${item.selected_answer}. ${item[`option_${item.selected_answer.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}` : "Earlier answer not recorded"}</Text>
+        {!!item.retry_selected && <Text style={{ color: item.retry_selected === item.correct_answer ? "#7EE0A1" : "#FF9A91" }}>Second chance: {item.retry_selected}. {item[`option_${item.retry_selected.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}</Text>}
+        <Text style={{ color: "#7EE0A1" }}>Correct answer: {item.correct_answer}. {item[`option_${item.correct_answer.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}</Text>
+        {!!item.explanation && <Text style={{ color: "#D3D8DF" }}>Explanation: {item.explanation}</Text>}
+      </View>)}
+      {result?.next_page && <TouchableOpacity disabled={resultLoading} onPress={() => loadResult(result.next_page!)} style={{ padding: 14, borderRadius: 8, borderWidth: 1, borderColor: "#6B7280", alignItems: "center" }}><Text style={{ color: "#FFFFFF" }}>{resultLoading ? "Loading..." : "Load more results"}</Text></TouchableOpacity>}
+    </View>}
+    {question && <View style={{ gap: 14, padding: 18, borderRadius: 7, borderWidth: 1, borderColor: "#6A805F", backgroundColor: "#1D2921" }}>
+      <Text style={{ color: "#BDE7A7", fontSize: 14, fontWeight: "800", textTransform: "uppercase" }}>{state?.phase === "retry" ? "Second chance" : "Challenge"}  ·  Question {questionNumber}</Text>
+      <Text style={{ color: "#FFFFFF", fontSize: 20, fontWeight: "700", lineHeight: 29, marginBottom: 6 }}>{question.question_text}</Text>
+      {(["A", "B", "C", "D"] as const).filter(key => question[`option_${key.toLowerCase()}` as keyof QuizQuestion]).map(key => {
+        const correct = selected && key === question.correct_answer;
+        const wrong = selected === key && key !== question.correct_answer;
+        return <TouchableOpacity key={key} disabled={busy || !!selected} onPress={() => advance("answer", key)} style={{ padding: 15, borderRadius: 6, borderWidth: correct || wrong ? 2 : 1, borderColor: correct ? "#69E9A0" : wrong ? "#FF8E88" : "#546457", backgroundColor: correct ? "#18583C" : wrong ? "#713438" : "#28342B", flexDirection: "row", alignItems: "center", gap: 12 }}><View style={{ width: 30, height: 30, borderRadius: 4, borderWidth: 1, borderColor: "#A7C6A7", alignItems: "center", justifyContent: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "800" }}>{key}</Text></View><Text style={{ color: "#FFFFFF", fontSize: 16, flex: 1 }}>{question[`option_${key.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}</Text>{!!correct && <Ionicons name="checkmark-circle" size={23} color="#A8F5BF" />}{!!wrong && <Ionicons name="close-circle" size={23} color="#FFC1BF" />}</TouchableOpacity>;
+      })}
+      {!!selected && <View style={{ padding: 16, borderRadius: 6, borderWidth: 1, borderColor: selected === question.correct_answer ? "#69E9A0" : "#FF8E88", backgroundColor: selected === question.correct_answer ? "#1D4933" : "#583033" }}><Text style={{ color: selected === question.correct_answer ? "#A8F5BF" : "#FFC1BF", fontWeight: "800", fontSize: 17 }}>{selected === question.correct_answer ? "Correct answer!" : `Not quite. The answer is ${question.correct_answer}.`}</Text>{!!question.explanation && <Text style={{ color: "#F0F0F0", marginTop: 8, lineHeight: 21 }}>{question.explanation}</Text>}</View>}
+    </View>}
+    {state?.can_end && <TouchableOpacity disabled={busy} onPress={() => advance("end")} style={{ padding: 15, borderRadius: 8, backgroundColor: "#18815A", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>End Challenge</Text></TouchableOpacity>}
+    {state?.can_finish_retry && <TouchableOpacity disabled={busy} onPress={() => advance("finish_retry")} style={{ padding: 15, borderRadius: 8, backgroundColor: "#18815A", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Finish Second Chance</Text></TouchableOpacity>}
+    {!!selected && !state?.can_end && !state?.can_finish_retry && <TouchableOpacity disabled={busy || !!locked} onPress={() => advance("next")} style={{ padding: 15, borderRadius: 8, backgroundColor: locked ? "#56524D" : "#6533D7", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>{locked ? "Practice locked" : "Next question"}</Text></TouchableOpacity>}
+    {state?.phase === "primary" && !question && !locked && <TouchableOpacity disabled={busy} onPress={async () => { try { const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null"); const response = await api.get("/quiz/practice/stream/", { params: guest?.public_session ? { public_session: guest.public_session } : {} }); setState(response.data); } catch { setError("Could not continue practice."); } }} style={{ padding: 15, borderRadius: 8, backgroundColor: "#6533D7", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Continue Practice</Text></TouchableOpacity>}
+  </ScrollView>;
 }
 function AttemptScreen() {
   const { quizId, mode, assignmentId, timed } = useLocalSearchParams<{ quizId?: string; mode?: string; assignmentId?:string; timed?:string }>();

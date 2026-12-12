@@ -10,8 +10,10 @@ import {
   resolveMediaUrl,
   submitReferral,
 } from "@/services/api";
-import api from "@/services/api";
+import api, { API_BASE_URL } from "@/services/api";
+import axios from "axios";
 import { unregisterPublicPushNotifications, unregisterStudentPushNotifications } from "@/services/pushNotifications";
+import { PRACTICE_LOCK_MESSAGE, practiceIsLocked, practiceTimeLeft } from "@/services/practiceLimit";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Ionicons } from "@expo/vector-icons";
 import { Picker } from "@react-native-picker/picker";
@@ -872,6 +874,7 @@ function HomeContent({
   const [showAllCourses, setShowAllCourses] = useState(false);
   const courseReveal = useRef(new Animated.Value(0)).current;
   const heroSlideAnim = useRef(new Animated.Value(1)).current;
+  const socialPulse = useRef(new Animated.Value(0)).current;
   const certificateEntrance = useRef(new Animated.Value(0)).current;
   const [heroSlideIndex, setHeroSlideIndex] = useState(0);
   useEffect(() => {
@@ -881,6 +884,14 @@ function HomeContent({
   }, [issuedCertificate?.id]);
   const visibleCourses = showAllCourses ? courseItems : courseItems.slice(0, 4);
   const activeHeroSlide = prideSlides[heroSlideIndex] || prideSlides[0];
+  useEffect(() => {
+    const animation = Animated.loop(Animated.sequence([
+      Animated.timing(socialPulse, { toValue: 1, duration: 1100, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+      Animated.timing(socialPulse, { toValue: 0, duration: 1100, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+    ]));
+    animation.start();
+    return () => animation.stop();
+  }, [socialPulse]);
   const heroSlideMotion = {
     opacity: heroSlideAnim,
     transform: [
@@ -1037,6 +1048,17 @@ function HomeContent({
             </View>
           )}
         </View>
+
+        <Animated.View style={[styles.proudSocialLinks, { opacity: socialPulse.interpolate({ inputRange: [0, 1], outputRange: [0.78, 1] }), transform: [{ scale: socialPulse.interpolate({ inputRange: [0, 1], outputRange: [0.97, 1.03] }) }] }]}>
+          {([
+            { name: "logo-instagram", label: "Instagram", url: instagramUrl, color: "#EA4D9B" },
+            { name: "globe-outline", label: "Website", url: websiteUrl, color: "#62CDB8" },
+            { name: "logo-facebook", label: "Facebook", url: facebookUrl, color: "#77AAFF" },
+            { name: "logo-youtube", label: "YouTube", url: youtubeUrl, color: "#FF7B73" },
+          ] as const).map(link => <Pressable key={link.label} accessibilityRole="link" accessibilityLabel={`Visit IIE on ${link.label}`} onPress={() => openExternalLink(link.url)} style={styles.proudSocialButton}>
+            <Ionicons name={link.name} size={18} color={link.color} />
+          </Pressable>)}
+        </Animated.View>
 
         </Animated.View>
       </View>
@@ -2246,19 +2268,35 @@ function PracticeModule() {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [quizzes, setQuizzes] = useState<PracticeQuizItem[]>([]);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [progress, setProgress] = useState<{ started: boolean; completed: boolean; correct_count: number; wrong_count: number; locked: boolean; unlock_at: string | null } | null>(null);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
   const [error, setError] = useState("");
 
   const loadPracticeQuizzes = async (silent = false) => {
     if (!silent) setLoading(true);
     setError("");
+    setSessionExpired(false);
     try {
-      const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null");
-      const response = await api.get("/quiz/practice/", {
-        params: guest?.public_session ? { public_session: guest.public_session } : {},
-      });
+      const guestRaw = await AsyncStorage.getItem("guest_session");
+      let guest: { public_session?: string } | null = null;
+      if (guestRaw) {
+        try { guest = JSON.parse(guestRaw); } catch { await AsyncStorage.removeItem("guest_session"); }
+      }
+      const response = await axios.get(`${API_BASE_URL}quiz/practice/`, { timeout: 15000 });
       setQuizzes(response.data?.results || []);
+      const progressResponse = await api.get("/quiz/practice/progress/", {
+        params: guest?.public_session ? { public_session: guest.public_session } : {},
+      }).catch((progressError: any) => {
+        if ([401, 403].includes(progressError?.response?.status)) setSessionExpired(true);
+        return null;
+      });
+      if (progressResponse) setProgress(progressResponse.data);
     } catch (err: any) {
-      setError(err?.response?.data?.error || "Skillset quizzes not loaded.");
+      setError(err?.response?.data?.error || (err?.response?.status
+        ? `Skillset could not load (server ${err.response.status}). Please try again.`
+        : "Cannot reach the skillset server. Check your connection and try again."));
     } finally {
       setLoading(false);
     }
@@ -2287,17 +2325,16 @@ function PracticeModule() {
             <View style={styles.practiceHeroCopy}>
               <ThemedText style={styles.practiceHeroTitle}>Skillset Hub</ThemedText>
               <ThemedText style={styles.practiceHeroText}>
-                Attend daily 60-question challenges and review your results.
+                Answer questions at your own pace. Feedback appears after each answer.
               </ThemedText>
-            </View>
-            <View style={styles.practiceHeroCount}>
-              <ThemedText style={styles.practiceHeroCountValue}>{quizzes.length}</ThemedText>
-              <ThemedText style={styles.practiceHeroCountLabel}>Challenges</ThemedText>
             </View>
           </View>
 
+          {sessionExpired && <View style={{ padding: 14, marginBottom: 12, borderRadius: 6, backgroundColor: "#FFF1E6" }}><ThemedText style={{ color: "#7C3F19", marginBottom: 8 }}>Your sign-in is no longer valid for this server. Sign in again to continue practicing.</ThemedText><Pressable onPress={() => router.replace("/loginform" as any)}><ThemedText style={{ color: "#5523D2", fontWeight: "800" }}>Sign in again</ThemedText></Pressable></View>}
+
           {quizzes.map((quiz) => {
             const available = (quiz.status || "available") === "available";
+            const locked = practiceIsLocked(progress, now);
             return (
               <View key={quiz.id} style={styles.practiceCard}>
                 <View style={styles.practiceHeader}>
@@ -2319,25 +2356,17 @@ function PracticeModule() {
                 {!!quiz.description && (
                   <ThemedText style={styles.practiceDescription}>{quiz.description}</ThemedText>
                 )}
-                <View style={styles.practiceMetaGrid}>
-                  <View style={styles.practiceMeta}>
-                    <Ionicons name="help-circle-outline" size={15} color="#5523D2" />
-                    <ThemedText style={styles.practiceMetaText}>{quiz.total_questions} Questions</ThemedText>
-                  </View>
-                  <View style={styles.practiceMeta}>
-                    <Ionicons name="time-outline" size={15} color="#5523D2" />
-                  </View>
-                  <View style={styles.practiceMeta}>
-                    <Ionicons name="ribbon-outline" size={15} color="#15803D" />
-                    <ThemedText style={[styles.practiceMetaText, styles.practicePassText]}>Pass {quiz.passing_marks}%</ThemedText>
-                  </View>
-                </View>
+                {progress?.started && <View style={{ flexDirection: "row", gap: 16, marginBottom: 12 }}>
+                  <ThemedText style={{ color: "#15803D", fontWeight: "700" }}>{progress.correct_count} Correct</ThemedText>
+                  <ThemedText style={{ color: "#B94444", fontWeight: "700" }}>{progress.wrong_count} Wrong</ThemedText>
+                </View>}
+                {locked && progress?.unlock_at && <View style={{ padding: 14, borderRadius: 6, borderWidth: 1, borderColor: "#B38B59", backgroundColor: "#F8F1E6", marginBottom: 12, gap: 6 }}><ThemedText style={{ color: "#76512E", fontWeight: "800" }}>Practice paused · {practiceTimeLeft(progress.unlock_at, now)} remaining</ThemedText><ThemedText style={{ color: "#604E3D" }}>{PRACTICE_LOCK_MESSAGE}</ThemedText><Pressable onPress={() => Alert.alert("Join IIE", "Complete enrollment for unlimited skillset practice. Our counsellor can help you get started.", [{ text: "Cancel", style: "cancel" }, { text: "Register", onPress: () => openExternalLink(googleFormUrl) }])} style={{ alignSelf: "flex-start", paddingVertical: 8, paddingHorizontal: 12, borderRadius: 5, backgroundColor: "#76512E" }}><ThemedText style={{ color: "#FFFFFF", fontWeight: "700" }}>Join IIE</ThemedText></Pressable></View>}
                 <Pressable
                   style={[
                     styles.practiceStartButton,
-                    !available && styles.practiceStartButtonDisabled,
+                    (!available || locked || sessionExpired) && styles.practiceStartButtonDisabled,
                   ]}
-                  disabled={!available}
+                  disabled={!available || locked || sessionExpired}
                   onPress={() =>
                     router.push({
                       pathname: "/(tabs)/app",
@@ -2346,10 +2375,10 @@ function PracticeModule() {
                   }
                 >
                   <ThemedText style={styles.practiceStartText}>
-                    {available ? quiz.completed ? "Retake Challenge" : "Start Challenge" : "Complete Previous Challenge"}
+                    {sessionExpired ? "Sign in again" : locked ? "Practice locked" : available ? progress?.completed ? "View Result" : progress?.started ? "Continue Practice" : "Start Practice" : "Unavailable"}
                   </ThemedText>
                   <View style={styles.practiceStartIcon}>
-                    <Ionicons name={available ? "arrow-forward" : "lock-closed-outline"} size={18} color="#5523D2" />
+                    <Ionicons name={available && !locked ? "arrow-forward" : "lock-closed-outline"} size={18} color="#5523D2" />
                   </View>
                 </Pressable>
               </View>
@@ -3015,7 +3044,7 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
   },
   hero: {
-    height: 248,
+    height: 276,
     position: "relative",
     marginBottom: 16,
     backgroundColor: "#1B0E34",
@@ -3163,10 +3192,10 @@ const styles = StyleSheet.create({
     zIndex: 2,
   },
   heroCopyProud: {
-    width: "56%",
+    width: "52%",
     paddingTop: 6,
-    minHeight: 190,
-    paddingBottom: 34,
+    minHeight: 215,
+    paddingBottom: 42,
   },
   heroKickerPill: {
     alignSelf: "flex-start",
@@ -3276,6 +3305,27 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
     fontSize: 13,
     fontWeight: "900",
+  },
+  proudSocialLinks: {
+    position: "absolute",
+    right: 12,
+    bottom: 10,
+    flexDirection: "row",
+    gap: 7,
+    padding: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.3)",
+    backgroundColor: "rgba(20,17,35,0.88)",
+    zIndex: 3,
+  },
+  proudSocialButton: {
+    width: 30,
+    height: 30,
+    borderRadius: 6,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.12)",
   },
   heroArt: {
     position: "absolute",

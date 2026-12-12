@@ -1,6 +1,7 @@
+import { useState } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom'
 import { Toaster } from 'react-hot-toast'
-import { ArrowRight, LogOut, ShieldCheck } from 'lucide-react'
+import { ArrowRight, LogOut, RefreshCw, ShieldCheck } from 'lucide-react'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import AppLayout from './components/layout/AppLayout'
 import { showAdminQuizManagement } from './features'
@@ -14,6 +15,7 @@ import './styles/global.css'
 function AdminQuizManagement() {
   const navigate = useNavigate()
   const location = useLocation()
+  const [refreshKey, setRefreshKey] = useState(0)
   const tab = new URLSearchParams(location.search).get('tab') || 'manage'
   const tabs = [
     { key: 'upload', label: 'Upload Quiz' },
@@ -21,10 +23,15 @@ function AdminQuizManagement() {
     { key: 'results', label: 'Quiz Results' },
   ]
   return <div>
-    <div role="tablist" aria-label="Quiz Management" style={{ display: 'inline-flex', gap: 4, padding: 4, margin: '18px 24px 0', border: '1px solid #3a3a35', borderRadius: 8 }}>
-      {tabs.map(item => <button key={item.key} type="button" role="tab" aria-selected={tab === item.key} onClick={() => navigate(`/admin/quiz?tab=${item.key}`)} style={{ border: 0, borderRadius: 5, padding: '9px 16px', cursor: 'pointer', fontWeight: 700, background: tab === item.key ? '#718775' : 'transparent', color: tab === item.key ? '#fff' : 'inherit' }}>{item.label}</button>)}
+    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, margin: '18px 24px 0' }}>
+      <div role="tablist" aria-label="Quiz Management" style={{ display: 'inline-flex', gap: 4, padding: 4, border: '1px solid #3a3a35', borderRadius: 8 }}>
+        {tabs.map(item => <button key={item.key} type="button" role="tab" aria-selected={tab === item.key} onClick={() => navigate(`/admin/quiz?tab=${item.key}`)} style={{ border: 0, borderRadius: 5, padding: '9px 16px', cursor: 'pointer', fontWeight: 700, background: tab === item.key ? '#718775' : 'transparent', color: tab === item.key ? '#fff' : 'inherit' }}>{item.label}</button>)}
+      </div>
+      <button type="button" title="Refresh current tab" aria-label="Refresh current tab" onClick={() => setRefreshKey(key => key + 1)} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 40, height: 40, border: '1px solid #3a3a35', borderRadius: 6, background: 'transparent', color: 'inherit', cursor: 'pointer' }}><RefreshCw size={17} aria-hidden="true" /></button>
     </div>
-    {tab === 'upload' ? <UploadQuiz /> : tab === 'results' ? <QuizResults /> : <ManageQuizzes />}
+    <div key={`${tab}-${refreshKey}`}>
+      {tab === 'upload' ? <UploadQuiz /> : tab === 'results' ? <QuizResults /> : <ManageQuizzes />}
+    </div>
   </div>
 }
 

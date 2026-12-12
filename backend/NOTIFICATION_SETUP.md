@@ -18,15 +18,18 @@ dates; restarting or rerunning the job does not repeat a sent milestone.
 
 All other student pushes are triggered by their successful API actions.
 
-Daily Practice Your Skillset challenges require this command at **10:00 Asia/Kolkata**:
+Public Skillset unlock reminders require a recurring server job. Run this
+command every minute (or every 5 minutes if a small delay is acceptable):
 
 ```sh
-python manage.py publish_daily_practice
+python manage.py send_public_practice_unlocks
 ```
 
-For a VPS with the server clock set to Asia/Kolkata, use cron `0 10 * * *`.
-If the server uses UTC, use `30 4 * * *`. Run the command from the deployed
-backend directory with its virtual environment. It is safe to retry: each
-challenge/device push is recorded only after Expo accepts the ticket. Students
-who register a device after publication receive that day's challenge push on
-registration. A first challenge can be created on first login before 10:00.
+It sends one push after a public learner's 12-hour, 30-question lock expires.
+The job is safe to rerun; it skips windows already notified and users without
+a registered push token. Run migrations before enabling the job.
+
+Practice Your Skillset is a continuous question stream. Publishing an admin
+CSV bank makes its questions available immediately and queues a push to
+enrolled students and public users. Remove the former `publish_daily_practice`
+cron entry from deployment; there is no timed challenge release.

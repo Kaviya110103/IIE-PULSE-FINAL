@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "625852368459",
+    "project_id": "iie-pulse",
+    "storage_bucket": "iie-pulse.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:625852368459:android:72f16dbccee1cc5d10afce",
+        "android_client_info": {
+          "package_name": "com.wingroo.iiepulse"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA5nyzfTiaVrcMN78KhGFgGJs0-klUcSnI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

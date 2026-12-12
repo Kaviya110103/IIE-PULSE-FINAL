@@ -1,0 +1,13 @@
+export const ENROLLMENT_FORM_URL = "https://forms.gle/nKXHiEnnZHZeegig7";
+export const PRACTICE_LOCK_MESSAGE = "You can continue practicing after 12 hours, or join IIE for unlimited access.";
+
+export function practiceIsLocked(state: { locked?: boolean; unlock_at?: string | null } | null, now: number) {
+  return !!(state?.locked && state.unlock_at && new Date(state.unlock_at).getTime() > now);
+}
+
+export function practiceTimeLeft(unlockAt: string, now: number) {
+  const seconds = Math.max(0, Math.ceil((new Date(unlockAt).getTime() - now) / 1000));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return `${hours}h ${String(minutes).padStart(2, "0")}m ${String(seconds % 60).padStart(2, "0")}s`;
+}

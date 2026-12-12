@@ -6,7 +6,7 @@ const PRODUCTION_API = "https://iiepulse.indrainstitute.com/api/";
 const LOCAL_WEB_API = "http://127.0.0.1:8000/api/";
 const DEV_LAN_API =
   typeof __DEV__ !== "undefined" && __DEV__
-    ? process.env.EXPO_PUBLIC_LOCAL_API_URL || "http://192.168.1.20:8000/api/"
+    ? process.env.EXPO_PUBLIC_LOCAL_API_URL || PRODUCTION_API
     : "";
 const LOCAL_LAN_API = DEV_LAN_API || PRODUCTION_API;
 const DEFAULT_API =
