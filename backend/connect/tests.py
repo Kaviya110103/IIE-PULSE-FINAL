@@ -2272,6 +2272,64 @@ class StaffWorkflowRegressionTests(TestCase):
             assigned_staff=self.current_staff, assigned_batch=self.batch,
         )
 
+    @patch('connect.api_views.queue_student_push')
+    @patch('connect.api_views.extract_sessions_from_logsheet', return_value=[])
+    def test_reassigning_same_batch_preserves_student_confirmation(self, _extract, _push):
+        session = CourseSession.objects.create(batch=self.batch, session_number=1, title='Lesson')
+        confirmed_at = timezone.now() - timedelta(days=3)
+        progress = Student_Session_Progress.objects.create(
+            student=self.student, session=session, completed=True, completed_date=confirmed_at,
+            student_status='completed', student_confirmed_at=confirmed_at,
+        )
+        self.client.force_authenticate(user=self.current_user)
+        response = self.client.post(
+            f'/api/students/{self.student.student_id}/assign-staff/',
+            {'batch_ids': [self.batch.id]}, format='json',
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        progress.refresh_from_db()
+        self.assertTrue(progress.completed)
+        self.assertEqual(progress.completed_date, confirmed_at)
+        self.assertEqual(progress.student_confirmed_at, confirmed_at)
+
+    @patch('connect.api_views.queue_student_push')
+    def test_repeated_staff_completion_preserves_dates_and_student_confirmation(self, _push):
+        session = CourseSession.objects.create(batch=self.batch, session_number=1, title='Lesson')
+        self.client.force_authenticate(user=self.current_user)
+        url = f'/api/sessions/{session.id}/staff-complete/'
+        self.assertEqual(self.client.post(url).status_code, 200)
+        session.refresh_from_db()
+        original_staff_date = session.completed_date
+        self.client.force_authenticate(user=self.student_user)
+        student_url = '/api/sessions/student-complete/'
+        self.assertEqual(self.client.post(student_url, {'session_id': session.id}, format='json').status_code, 200)
+        progress = Student_Session_Progress.objects.get(student=self.student, session=session)
+        original_student_date = progress.completed_date
+        self.client.force_authenticate(user=self.current_user)
+        self.assertEqual(self.client.post(url).status_code, 200)
+        self.client.force_authenticate(user=self.student_user)
+        self.assertEqual(self.client.post(student_url, {'session_id': session.id}, format='json').status_code, 200)
+        session.refresh_from_db()
+        progress.refresh_from_db()
+        self.assertEqual(session.completed_date, original_staff_date)
+        self.assertEqual(progress.completed_date, original_student_date)
+        self.assertEqual(progress.student_status, 'completed')
+
+    @patch('connect.api_views.queue_student_push')
+    @patch('connect.api_views.extract_sessions_from_logsheet')
+    def test_reading_logsheet_does_not_extract_or_change_manual_unmark(self, extract, _push):
+        session = CourseSession.objects.create(batch=self.batch, session_number=1, title='Lesson')
+        self.client.force_authenticate(user=self.current_user)
+        self.assertEqual(self.client.post(f'/api/sessions/{session.id}/staff-complete/').status_code, 200)
+        self.assertEqual(self.client.post(f'/api/sessions/{session.id}/staff-unmark/').status_code, 200)
+        response = self.client.get(f'/api/batches/{self.batch.id}/sessions-logsheet/')
+        self.assertEqual(response.status_code, 200)
+        extract.assert_not_called()
+        session.refresh_from_db()
+        progress = Student_Session_Progress.objects.get(student=self.student, session=session)
+        self.assertFalse(session.staff_completed)
+        self.assertFalse(progress.staff_completed)
+
     def test_student_quiz_is_blocked_outside_scheduled_window(self):
         quiz = Quiz.objects.create(
             title='Scheduled quiz', batch=self.batch, quiz_scope='staff_batch',
@@ -2395,7 +2453,7 @@ class StaffWorkflowRegressionTests(TestCase):
         self.assertFalse(response.data['results'][0]['staff_completed'])
         self.assertEqual(response.data['results'][0]['student_status'], 'completed')
 
-    def test_staff_completion_repairs_stale_student_session_state(self):
+    def test_staff_completion_displays_pending_without_rewriting_student_rows(self):
         session = CourseSession.objects.create(
             batch=self.batch,
             session_number=1,
@@ -2423,8 +2481,8 @@ class StaffWorkflowRegressionTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.data['results'][0]['staff_completed'])
         self.assertEqual(response.data['results'][0]['student_status'], 'pending')
-        self.assertTrue(Student_Session_Progress.objects.get(student=self.student, session=session).staff_completed)
-        self.assertTrue(StudentSessionStatus.objects.get(student=self.student, session=session).staff_completed)
+        self.assertFalse(Student_Session_Progress.objects.get(student=self.student, session=session).staff_completed)
+        self.assertFalse(StudentSessionStatus.objects.get(student=self.student, session=session).staff_completed)
 
     def test_reassignment_keeps_one_student_batch_and_carries_trainer_logsheet(self):
         counselor_user = User.objects.create_user('workflow-counselor', password='pass123')
