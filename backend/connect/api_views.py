@@ -3809,8 +3809,7 @@ def assign_staff_to_student(request, student_id):
                     sessions = CourseSession.objects.filter(batch=batch).order_by("session_number")
                     print(f"? Sessions available for batch {batch.id}: {sessions.count()}")
 
-                batch_session_state = _batch_session_state_by_number(batch)
-                _apply_student_session_state_to_batch(student, batch, batch_session_state, reset_existing=True)
+                _ensure_student_session_rows(batch, sessions)
 
                 # -- Create fee record -----------------------------------------
                 course_fee = course_enrollment.actual_fee
@@ -4040,17 +4039,11 @@ def _apply_student_session_state_to_batch(
         student,
         target_batch,
         state_by_number,
-        reset_existing=False,
         preserve_existing_completion=True,
         preserve_existing_after=None,
 ):
     sync_missing_sessions_from_logsheet(target_batch)
     target_sessions = CourseSession.objects.filter(batch=target_batch)
-
-    if reset_existing:
-        target_session_ids = target_sessions.values_list('id', flat=True)
-        Student_Session_Progress.objects.filter(student=student, session_id__in=target_session_ids).delete()
-        StudentSessionStatus.objects.filter(student=student, session_id__in=target_session_ids).delete()
 
     for target_session in target_sessions.order_by('session_number'):
         state = state_by_number.get(target_session.session_number, {})
@@ -4138,37 +4131,6 @@ def _apply_student_session_state_to_batch(
         status_obj.student_status = 'completed' if completed else ('pending' if staff_done else 'pending')
         status_obj.student_confirmed_at = student_confirmed_at
         status_obj.save()
-
-
-def _sync_reassigned_student_progress_for_batch(batch):
-    if not batch:
-        return
-    records = ReassignedStudentRecord.objects.filter(
-        target_batch=batch,
-        student__isnull=False,
-        source_batch__isnull=False,
-    ).select_related('student', 'source_batch')
-    for record in records:
-        source_state = _student_session_state_by_number(record.student, record.source_batch)
-        source_state.update(_student_session_state_lookup(record.student, record.source_batch, source_state))
-        _apply_student_session_state_to_batch(
-            record.student,
-            batch,
-            source_state,
-            preserve_existing_after=record.reassigned_at,
-        )
-
-
-def _reconcile_batch_completion_audit(batch):
-    """Keep daily activity audit records separate from the completion switch.
-
-    A completed ``DailySessionCompletion`` row can be created for activity
-    tracking and must never tick a logsheet session by itself.  The only
-    supported path to a trainer completion is ``staff_mark_session_complete``.
-    Keeping this compatibility hook as a no-op prevents page loads and
-    deployments from changing a trainer's logsheet progress.
-    """
-    return 0
 
 
 # -- ATTENDANCE ----------------------------------------------------------------
@@ -7959,9 +7921,6 @@ def staff_quiz_results(request):
 def batch_sessions(request, batch_id):
     try:
         batch = Batches.objects.get(id=batch_id)
-        sync_missing_sessions_from_logsheet(batch)
-        _sync_reassigned_student_progress_for_batch(batch)
-        _reconcile_batch_completion_audit(batch)
     except Batches.DoesNotExist:
         pass
     sessions = CourseSession.objects.filter(batch__id=batch_id).order_by('session_number')
@@ -7984,12 +7943,6 @@ def student_sessions(request):
             course_batches = _student_course_batches(student, requested_course_id)
             if not course_batches:
                 return Response({'error': 'You are not assigned to this course.'}, status=403)
-            for item in course_batches:
-                # Session extraction belongs to the staff batch workflow.
-                # Re-parsing a PDF on every student app open can make one
-                # student's desk time out while another student's works.
-                _sync_reassigned_student_progress_for_batch(item)
-                _reconcile_batch_completion_audit(item)
             raw_sessions = CourseSession.objects.filter(
                 batch__in=course_batches
             ).select_related('completed_by').order_by('session_number', 'batch_id')
@@ -8008,13 +7961,9 @@ def student_sessions(request):
             batch = next((item for item in accessible_batches if str(item.id) == str(requested_batch_id)), None)
             if not batch:
                 return Response({'error': 'You are not assigned to this batch.'}, status=403)
-            _sync_reassigned_student_progress_for_batch(batch)
-            _reconcile_batch_completion_audit(batch)
             sessions = CourseSession.objects.filter(batch=batch).select_related('completed_by').order_by('session_number')
         else:
             batch = student.assigned_batch if student.assigned_batch in batches else batches[0]
-            _sync_reassigned_student_progress_for_batch(batch)
-            _reconcile_batch_completion_audit(batch)
             sessions = CourseSession.objects.filter(batch=batch).select_related('completed_by').order_by('session_number')
         data = []
         sessions = list(sessions)
@@ -8064,26 +8013,9 @@ def student_sessions(request):
             # never automatically tick a trainer session as complete.
             student_progress_staff_done = bool(session.staff_completed)
 
-            # Repair legacy student rows from the authoritative trainer state.
-            # This prevents a valid trainer completion from leaving a student
-            # on the stale "Waiting for Trainer" state after deployments.
+            # The trainer record controls the displayed state; reads must not
+            # rewrite saved student progress or completion timestamps.
             if student_progress_staff_done:
-                completed_at = session.completed_date or timezone.now()
-                if progress and not progress.staff_completed:
-                    progress.staff_completed = True
-                    progress.staff_completed_at = completed_at
-                    if progress.student_status == 'not_started':
-                        progress.student_status = 'pending'
-                    progress.save(update_fields=['staff_completed', 'staff_completed_at', 'student_status', 'updated_at'])
-                    student_status = progress.student_status
-                if status_obj and not status_obj.staff_completed:
-                    status_obj.staff_completed = True
-                    status_obj.staff_completed_at = completed_at
-                    if status_obj.student_status == 'not_started':
-                        status_obj.student_status = 'pending'
-                    status_obj.save(update_fields=['staff_completed', 'staff_completed_at', 'student_status'])
-                    if not progress:
-                        student_status = status_obj.student_status
                 if student_status == 'not_started':
                     student_status = 'pending'
 
@@ -8147,8 +8079,6 @@ def student_batches(request):
             if batch.id in previous_source_ids and batch.id not in current_target_ids and batch.id != student.assigned_batch_id:
                 continue
             seen_batches.add(batch.id)
-            sync_missing_sessions_from_logsheet(batch)
-            _sync_reassigned_student_progress_for_batch(batch)
             data = BatchSerializer(batch, context={'request': request}).data
             total_sessions = CourseSession.objects.filter(batch=batch).count()
             completed_sessions = Student_Session_Progress.objects.filter(
@@ -8204,7 +8134,6 @@ def student_batches(request):
             if not batch or batch.id in seen_batches:
                 continue
             seen_batches.add(batch.id)
-            sync_missing_sessions_from_logsheet(batch)
             total_sessions = CourseSession.objects.filter(batch=batch).count() or record.total_sessions
             completed_sessions = Student_Session_Progress.objects.filter(
                 student=student,
@@ -8248,9 +8177,6 @@ def get_batch_sessions_with_logsheet(request, batch_id):
         batch = Batches.objects.get(id=batch_id)
         emp = _get_employee_for_request(request)
         is_previous_trainer = bool(emp and _is_previous_trainer_for_batch(batch, emp) and not _is_batch_trainer(batch, emp))
-        sync_missing_sessions_from_logsheet(batch)
-        _sync_reassigned_student_progress_for_batch(batch)
-        _reconcile_batch_completion_audit(batch)
         sessions = CourseSession.objects.filter(batch=batch).order_by('session_number')
 
         sessions_data = []
@@ -8311,7 +8237,8 @@ def staff_mark_session_complete(request, session_id):
         if not _has_active_batch_control(session.batch, emp):
             return Response({'error': 'This batch was reassigned. Previous trainers can view history but cannot update logsheet progress.'}, status=403)
 
-        targets = _complete_parallel_course_session(session, emp, request.user)
+        with transaction.atomic():
+            targets = _complete_parallel_course_session(session, emp, request.user)
         source_session = next((target for target in targets if target.pk == session.pk), session)
         notified_students = sum(
             active_students_for_batch(target.batch).count()
@@ -8388,7 +8315,7 @@ def student_mark_completed(request):
         progress, _ = Student_Session_Progress.objects.get_or_create(
             student=student, session=session
         )
-        trainer_completed = status_obj.staff_completed or progress.staff_completed or session.staff_completed
+        trainer_completed = session.staff_completed
         if not trainer_completed:
             return Response({'error': 'Trainer has not completed this session yet.'}, status=400)
 
@@ -8396,16 +8323,16 @@ def student_mark_completed(request):
         status_obj.staff_completed = True
         status_obj.staff_completed_at = status_obj.staff_completed_at or progress.staff_completed_at or session.completed_date or timezone.now()
         status_obj.student_status = 'completed'
-        status_obj.student_confirmed_at = timezone.now()
+        status_obj.student_confirmed_at = status_obj.student_confirmed_at or timezone.now()
         status_obj.save()
 
         # Update Student_Session_Progress
         progress.staff_completed = True
         progress.staff_completed_at = progress.staff_completed_at or status_obj.staff_completed_at or session.completed_date or timezone.now()
         progress.completed = True
-        progress.completed_date = timezone.now()
+        progress.completed_date = progress.completed_date or timezone.now()
         progress.student_status = 'completed'
-        progress.student_confirmed_at = timezone.now()
+        progress.student_confirmed_at = progress.student_confirmed_at or status_obj.student_confirmed_at
         progress.save()
 
         # ========== CHECK IF ALL SESSIONS ARE COMPLETED ==========
@@ -13119,7 +13046,7 @@ def _complete_parallel_course_session(source_session, employee, actor_user):
     completed_at = timezone.now()
     batches = _parallel_course_batches(source_session.batch)
     batch_ids = [batch.id for batch in batches]
-    targets = list(CourseSession.objects.filter(
+    targets = list(CourseSession.objects.select_for_update().filter(
         batch_id__in=batch_ids,
         session_number=source_session.session_number,
     ).select_related('batch'))
@@ -13130,13 +13057,14 @@ def _complete_parallel_course_session(source_session, employee, actor_user):
     if source_session not in targets:
         targets.append(source_session)
 
-    target_ids = [target.id for target in targets]
-    CourseSession.objects.filter(id__in=target_ids, staff_completed=False).update(
+    newly_completed = [target for target in targets if not target.staff_completed]
+    target_ids = [target.id for target in newly_completed]
+    CourseSession.objects.filter(id__in=target_ids).update(
         staff_completed=True,
         completed_date=completed_at,
         completed_by=employee,
     )
-    for target in targets:
+    for target in newly_completed:
         target.staff_completed = True
         target.completed_date = completed_at
         target.completed_by = employee
@@ -13151,7 +13079,7 @@ def _complete_parallel_course_session(source_session, employee, actor_user):
     }
     daily_create = []
     daily_update = []
-    for target in targets:
+    for target in newly_completed:
         completion = daily_existing.get(target.id)
         if completion:
             completion.completed = True
@@ -13171,7 +13099,7 @@ def _complete_parallel_course_session(source_session, employee, actor_user):
         DailySessionCompletion.objects.bulk_update(daily_update, ['completed', 'completed_at'])
 
     target_students = []
-    for target in targets:
+    for target in newly_completed:
         target_students.extend((target, student) for student in active_students_for_batch(target.batch).select_related('user'))
 
     existing_statuses = {
@@ -13197,8 +13125,9 @@ def _complete_parallel_course_session(source_session, employee, actor_user):
         status_obj = existing_statuses.get(key)
         if status_obj:
             status_obj.staff_completed = True
-            status_obj.staff_completed_at = completed_at
-            status_obj.student_status = 'pending'
+            status_obj.staff_completed_at = status_obj.staff_completed_at or target.completed_date
+            if status_obj.student_status != 'completed':
+                status_obj.student_status = 'pending'
             statuses_to_update.append(status_obj)
         else:
             statuses_to_create.append(StudentSessionStatus(
@@ -13212,7 +13141,7 @@ def _complete_parallel_course_session(source_session, employee, actor_user):
         progress = existing_progress.get(key)
         if progress:
             progress.staff_completed = True
-            progress.staff_completed_at = completed_at
+            progress.staff_completed_at = progress.staff_completed_at or target.completed_date
             if progress.student_status == 'not_started':
                 progress.student_status = 'pending'
             progress_to_update.append(progress)
