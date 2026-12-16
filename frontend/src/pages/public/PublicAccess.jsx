@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import RegistrationConsent from '../../components/RegistrationConsent'
 import { useLocation, useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { CheckCircle2, ChevronLeft, ChevronRight, FileCheck2, LogIn, MapPin, Sparkles, UserPlus } from 'lucide-react'
 import api, { getApiErrorMessage } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
-import { IIEProudCarousel, StudentPageHeader, StudentSectionHeader, StudentStyles } from '../student/StudentPages'
+import { StudentPageHeader, StudentSectionHeader, StudentStyles } from '../student/StudentPages'
 import logo from '../../assets/IIE.png'
 import heroStudents from '../../assets/hero-students.png'
 import './practice-skillset.css'
+import './public-overview.css'
 
 const branchOptions = [
   { value: '100ft', label: '100FT' },
@@ -17,7 +18,6 @@ const branchOptions = [
 ]
 
 const sourceOptions = ['Google', 'Facebook', 'Instagram', 'LinkedIn', 'Friends', 'Others']
-const enrollmentFormUrl = 'https://forms.gle/nKXHiEnnZHZeegig7'
 const practiceLockMessage = 'You can continue practicing after 12 hours, or join IIE for unlimited access.'
 const practiceTimeLeft = (unlockAt, now) => {
   const seconds = Math.max(0, Math.ceil((new Date(unlockAt).getTime() - now) / 1000))
@@ -197,13 +197,11 @@ const readableDate = value => {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
-const publicProudSlides = [
-  { kicker: 'IIE Pulse', title: 'Welcome', highlight: 'IIE', subtitle: 'Your success starts here.', icon: 'fa-graduation-cap', color: '#5523d2', softColor: '#eee7ff' },
-  { kicker: 'IIE Prouds', title: 'ISO Certified', subtitle: 'Quality You Can Trust', note: 'ISO 9001:2015 Certified', icon: 'fa-certificate', color: '#0ea5e9', softColor: '#e0f2fe' },
-  { kicker: 'IIE Prouds', title: 'Career Help', subtitle: 'Skills to Jobs', note: 'Train • Guide • Place', icon: 'fa-briefcase', color: '#16a34a', softColor: '#dcfce7' },
-  { kicker: 'IIE Prouds', title: '60K+', subtitle: 'Learners', note: 'Learn • Grow • Win', icon: 'fa-users', color: '#f59e0b', softColor: '#fef3c7' },
-  { kicker: 'IIE Prouds', title: 'Our Vision', subtitle: 'Building Skills for a Better Future', note: 'Learn. Grow. Succeed.', icon: 'fa-rocket', color: '#ec4899', softColor: '#fce7f3' },
-]
+const readableDateTime = value => {
+  if (!value) return ''
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+}
 
 export function PublicUserPortal() {
   const { user } = useAuth()
@@ -213,7 +211,10 @@ export function PublicUserPortal() {
   const [quizzes, setQuizzes] = useState([])
   const [news, setNews] = useState([])
   const [gallery, setGallery] = useState([])
-  const [proudIndex, setProudIndex] = useState(0)
+  const [practiceProgress, setPracticeProgress] = useState(null)
+  const [practiceLoading, setPracticeLoading] = useState(true)
+  const [practiceError, setPracticeError] = useState(false)
+  const [practiceNow, setPracticeNow] = useState(Date.now())
   const [newsIndex, setNewsIndex] = useState(0)
 
   useEffect(() => {
@@ -235,9 +236,22 @@ export function PublicUserPortal() {
   }, [user?.public_session])
 
   useEffect(() => {
-    const timer = window.setInterval(() => setProudIndex(index => (index + 1) % publicProudSlides.length), 5000)
+    if (!['/public', '/public/', '/public/overview'].includes(location.pathname)) return undefined
+    let active = true
+    setPracticeLoading(true)
+    setPracticeError(false)
+    api.get('/quiz/practice/progress/', { params: user?.public_session ? { public_session: user.public_session } : {} })
+      .then(response => { if (active) setPracticeProgress(response.data) })
+      .catch(() => { if (active) { setPracticeProgress(null); setPracticeError(true) } })
+      .finally(() => { if (active) setPracticeLoading(false) })
+    return () => { active = false }
+  }, [location.pathname, user?.public_session])
+
+  useEffect(() => {
+    if (!practiceProgress?.locked) return undefined
+    const timer = window.setInterval(() => setPracticeNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [practiceProgress?.locked])
 
   useEffect(() => {
     if (news.length <= 1) return undefined
@@ -267,16 +281,21 @@ export function PublicUserPortal() {
       </section>
     }
     const activeNews = news[newsIndex] || news[0]
-    const stats = [
-      { label: 'Skillset Quizzes', value: loading ? '...' : quizzes.length, icon: 'fa-question-circle', color: '#2ec4b6', bgColor: 'rgba(46,196,182,0.1)', to: '/public/skillset' },
-      { label: 'News', value: loading ? '...' : news.length, icon: 'fa-newspaper', color: '#5523d2', bgColor: 'rgba(85,35,210,0.1)', to: '/public/news' },
-      { label: 'Gallery', value: loading ? '...' : gallery.length, icon: 'fa-images', color: '#f4a940', bgColor: 'rgba(244,169,64,0.1)', to: '/public/gallery' },
-      { label: 'Student Desk', value: '—', icon: 'fa-lock', color: '#8099b3', bgColor: 'rgba(128,153,179,0.12)', to: '/public/restricted?module=Student%20Desk' },
-    ]
-    return <><StudentPageHeader title={`👋 Welcome, ${name}!`} sub="Public learner account · Complete enrollment to unlock academic modules" /><IIEProudCarousel activeIndex={proudIndex} />
+    const answered = practiceProgress?.answered_count ?? ((practiceProgress?.correct_count || 0) + (practiceProgress?.wrong_count || 0))
+    const accuracy = answered ? Math.round(100 * (practiceProgress?.correct_count || 0) / answered) : 0
+    const overallProgress = Math.min(100, Math.max(0, practiceProgress?.overall_progress_percentage || 0))
+    const locked = practiceProgress?.locked && new Date(practiceProgress.unlock_at).getTime() > practiceNow
+    return <><StudentPageHeader title={`Welcome, ${name}`} sub="Your learning overview" />
+      <section className="public-learning-overview" aria-label="Skillset practice overview">
+        <div className="public-learning-head"><div><span className="public-learning-kicker">Practice Your Skillset</span><h2>{practiceLoading ? 'Loading your progress...' : practiceError ? 'Progress unavailable' : answered ? 'Keep building your skills' : 'Your practice starts here'}</h2><p>{practiceError ? 'Could not load your activity. Refresh to try again.' : answered ? 'Review what you have learned and continue from where you left off.' : 'Answer skillset questions and track what you learn along the way.'}</p></div><button type="button" className="public-learning-action" onClick={() => navigate('/public/skillset')} disabled={locked || loading || !quizzes.length}>{locked ? 'Practice paused' : practiceProgress?.started ? 'Continue practice' : 'Start practice'} <i className="fas fa-arrow-right" /></button></div>
+        <div className="public-learning-metrics"><div><strong>{practiceProgress ? answered : '—'}</strong><span>Answered</span></div><div><strong>{practiceProgress?.correct_count ?? '—'}</strong><span>Correct</span></div><div><strong>{practiceProgress?.wrong_count ?? '—'}</strong><span>Wrong</span></div><div><strong>{practiceProgress ? `${accuracy}%` : '—'}</strong><span>Pass %</span></div></div>
+        <div className="public-learning-accuracy"><div><strong>Questions attended</strong><span>{practiceProgress ? `${overallProgress}%` : '—'}</span></div><div className="public-learning-track" role="progressbar" aria-label="Questions attended" aria-valuenow={overallProgress} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${overallProgress}%` }} /></div></div>
+        {practiceProgress?.recent_attempt && <div className="public-learning-recent"><div><strong>Recent attempt</strong><span>{readableDate(practiceProgress.recent_attempt.date)} · {practiceProgress.recent_attempt.answered_count} answered</span></div>{locked ? <div className="public-learning-recent-status" role="status"><strong>Practice locked</strong><span>Unlocks {readableDateTime(practiceProgress.unlock_at)} · {practiceTimeLeft(practiceProgress.unlock_at, practiceNow)} remaining</span></div> : <span className="public-learning-ready">Practice available now</span>}</div>}
+      </section>
+      <section className="public-learning-review"><div className="public-learning-section-head"><div><span className="public-learning-kicker">Your review</span><h2>Recent answers</h2></div>{answered > 5 && <button type="button" onClick={() => navigate('/public/skillset')}>View practice <i className="fas fa-arrow-right" /></button>}</div>
+        {practiceLoading ? <p className="public-learning-empty">Loading your answers...</p> : practiceError ? <p className="public-learning-empty">Your review is temporarily unavailable. Refresh to try again.</p> : practiceProgress?.recent_answers?.length ? <div className="public-learning-answers">{practiceProgress.recent_answers.map((answer, index) => <article className={`public-learning-answer ${answer.is_correct ? 'is-correct' : 'is-wrong'}`} key={`${answer.question_text}-${index}`}><div className="public-learning-answer-top"><span>{answer.is_correct ? 'Correct' : answer.retry_correct ? 'Corrected on second chance' : 'Review this'}</span><i className={`fas ${answer.is_correct || answer.retry_correct ? 'fa-circle-check' : 'fa-circle-xmark'}`} /></div><h3>{answer.question_text}</h3><p>Your answer: <strong>{answer.selected_answer}. {answer.selected_text}</strong></p>{!answer.is_correct && <p>Correct answer: <strong>{answer.correct_answer}. {answer.correct_text}</strong></p>}{answer.explanation && <p className="public-learning-explanation">{answer.explanation}</p>}</article>)}</div> : <div className="public-learning-empty"><strong>No answers yet</strong><p>Your answered questions and explanations will appear here after you start practicing.</p></div>}
+      </section>
       <div className="student-card student-live-news-card"><StudentSectionHeader title="📰 Live Technology News" count={news.length} actions={<button className="student-news-refresh" type="button" onClick={() => window.location.reload()}><i className="fas fa-sync-alt" /> Refresh</button>} /><div className="student-live-news-body">{activeNews ? <div><div className="student-news-carousel"><button type="button" className="student-news-control" aria-label="Previous news" onClick={() => setNewsIndex(index => (index - 1 + news.length) % news.length)} disabled={news.length <= 1}><ChevronLeft size={16} /></button><div className="student-news-slide-window"><article className="student-news-slide"><div className="student-news-icon"><i className="fas fa-bolt" /></div><div className="student-news-content"><div className="student-news-meta"><div className="student-news-source"><span>{activeNews.source || 'Google News'}</span><span className="student-news-badge">Latest</span></div><span>{readableDate(activeNews.published_at || activeNews.publishedDate || activeNews.created_at) || 'Live'}</span></div><h6 title={activeNews.title}>{activeNews.title || 'Latest technology update'}</h6><p>{activeNews.message || 'Latest technology update from IIE Pulse.'}</p>{(activeNews.original_url || activeNews.originalUrl) && <a href={activeNews.original_url || activeNews.originalUrl} target="_blank" rel="noreferrer" className="student-news-link">Read more <i className="fas fa-arrow-up-right-from-square" /></a>}</div></article></div><button type="button" className="student-news-control" aria-label="Next news" onClick={() => setNewsIndex(index => (index + 1) % news.length)} disabled={news.length <= 1}><ChevronRight size={16} /></button></div><div className="student-news-dots">{news.slice(0, 4).map((item, index) => <button key={item.id || index} type="button" className={`student-news-dot ${newsIndex === index ? 'active' : ''}`} onClick={() => setNewsIndex(index)} />)}</div></div> : <div className="student-empty"><i className="fas fa-newspaper" /><p>{loading ? 'Loading live news...' : 'No live news available right now.'}</p></div>}</div></div>
-      <div className="student-stat-grid">{stats.map(stat => <div key={stat.label} className="student-stat-card" onClick={() => navigate(stat.to)} style={{ cursor: 'pointer' }}><div className="student-stat-icon" style={{ background: stat.bgColor, color: stat.color }}><i className={`fas ${stat.icon}`} /></div><div style={{ flex: 1 }}><div className="student-stat-value">{stat.value}</div><div className="student-stat-label">{stat.label}</div></div><i className="fas fa-arrow-right" style={{ color: stat.color, opacity: .55 }} /></div>)}</div>
-      <div className="student-card"><StudentSectionHeader title="📢 Public Updates" count={news.length} /><div className="public-portal-list">{news.slice(0, 4).map(item => <div className="public-portal-list-item" key={item.id || item.title}><b title={item.title}>{item.title || 'IIE Pulse update'}</b><span>{item.message || 'Latest update from IIE Pulse.'}</span></div>)}</div></div>
     </>
   }
 
@@ -292,6 +311,9 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
   const [result, setResult] = useState(null)
   const [resultLoading, setResultLoading] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [showJoinDialog, setShowJoinDialog] = useState(false)
+  const [callRequested, setCallRequested] = useState(false)
+  const [requestingCall, setRequestingCall] = useState(false)
   const [now, setNow] = useState(Date.now())
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer) }, [])
   const loadResult = async (page = 1) => {
@@ -343,11 +365,37 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
   const selected = question?.selected_answer
   const lockSource = stream || progress
   const locked = !!(lockSource?.locked && new Date(lockSource.unlock_at).getTime() > now && stream?.phase !== 'completed')
-  const lockNotice = locked && <div className="skillset-lock" role="status"><strong>Practice paused · {practiceTimeLeft(lockSource.unlock_at, now)} remaining</strong><p>{practiceLockMessage}</p><a href={enrollmentFormUrl} target="_blank" rel="noreferrer" className="skillset-action is-secondary">Join IIE</a></div>
+  const requestCall = async () => {
+    setRequestingCall(true)
+    try {
+      await api.post('/public-users/request-callback/', { public_session: user?.public_session })
+      setShowJoinDialog(false)
+      setCallRequested(true)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error) || 'Could not request a call')
+    } finally { setRequestingCall(false) }
+  }
+  const lockNotice = locked && <div className="skillset-lock" role="status"><strong>Practice paused · {practiceTimeLeft(lockSource.unlock_at, now)} remaining</strong><p>{practiceLockMessage}</p><button type="button" className="skillset-action is-secondary" onClick={() => setShowJoinDialog(true)}>Join IIE</button></div>
   const questionNumber = stream?.phase === 'retry'
     ? (stream.retry_correct_count || 0) + (stream.retry_wrong_count || 0) + (selected ? 0 : 1)
     : (stream?.correct_count || 0) + (stream?.wrong_count || 0) + (selected ? 0 : 1)
   return <section className="skillset-shell">
+    {callRequested && <div role="presentation" onClick={() => setCallRequested(false)} style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(0,0,0,.65)', display: 'grid', placeItems: 'center', padding: 20 }}>
+      <div role="dialog" aria-modal="true" aria-label="Call request received" onClick={event => event.stopPropagation()} style={{ width: 'min(100%, 380px)', padding: 24, borderRadius: 8, background: '#fff', color: '#172a21', display: 'grid', gap: 14 }}>
+        <h3 style={{ margin: 0 }}>Request received</h3><p style={{ margin: 0 }}>Our counselor will call you soon.</p>
+        <button type="button" className="skillset-action" onClick={() => setCallRequested(false)}>Done</button>
+      </div>
+    </div>}
+    {showJoinDialog && <div role="presentation" onClick={() => setShowJoinDialog(false)} style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(0,0,0,.65)', display: 'grid', placeItems: 'center', padding: 20 }}>
+      <div role="dialog" aria-modal="true" aria-label="Join IIE" onClick={event => event.stopPropagation()} style={{ width: 'min(100%, 420px)', padding: 24, borderRadius: 8, background: '#fff', color: '#172a21', display: 'grid', gap: 14 }}>
+        <h3 style={{ margin: 0 }}>Join IIE</h3>
+        <p style={{ margin: 0 }}>Would you like our counselor to call you about joining IIE?</p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          <button type="button" className="skillset-action is-secondary" onClick={() => setShowJoinDialog(false)}>Cancel</button>
+          <button type="button" className="skillset-action" disabled={requestingCall} onClick={requestCall}>{requestingCall ? 'Sending...' : 'Call Me'}</button>
+        </div>
+      </div>
+    </div>}
     <div className="skillset-head"><h2>Practice Your Skillset</h2></div>
     {stream ? <>
       <div className="skillset-attempt-head"><h3>{stream.phase === 'completed' ? 'Challenge Result' : stream.phase === 'retry' ? 'Second Chance' : 'Keep practicing'}</h3><button className="skillset-action is-secondary" type="button" onClick={() => setStream(null)}>Back</button></div>
@@ -387,7 +435,7 @@ export function PublicRestrictedPage() {
     toast.error(`${moduleName} is available after enrollment is completed.`)
   }, [moduleName])
 
-  return <div className="public-portal"><style>{accessStyles}</style><main className="public-portal-main"><section className="public-portal-hero"><div><p className="public-portal-kicker">Access restricted</p><h1>{moduleName} is available after enrollment.</h1><p>Your registration has reached the counselor for your selected branch. Student-only pages unlock when your admission is completed.</p></div><div className="public-portal-status"><b>Public learner account</b><span>You can continue using Skillset, News, Gallery, and Contact Us while your enrollment is in progress.</span><button type="button" className="public-button" style={{ marginTop: 16 }} onClick={() => navigate('/public')}>Back to Public Home</button></div></section></main></div>
+  return <div className="public-portal"><style>{accessStyles}</style><main className="public-portal-main"><section className="public-portal-hero"><div><p className="public-portal-kicker">Access restricted</p><h1>{moduleName} is available after enrollment.</h1><p>Your registration has reached the counselor for your selected branch. Student-only pages unlock when your admission is completed.</p></div><div className="public-portal-status"><b>Your account</b><span>You can continue using Skillset, News, Gallery, and Contact Us while your enrollment is in progress.</span><button type="button" className="public-button" style={{ marginTop: 16 }} onClick={() => navigate('/public')}>Back to Overview</button></div></section></main></div>
 }
 
 const initialForm = { name: '', email: '', mobile: '', qualification: '', area_of_interest: '', branch: '', source: '', pincode: '', location: '', city: '', state: '' }

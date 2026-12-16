@@ -150,7 +150,7 @@ function AdminNav() {
       <NavGroup icon="fa-book-open" label="Materials">
         <SubLink to="/admin/materials" label="View Materials" />
       </NavGroup>
-      {showAdminQuizManagement && <NavItem to="/admin/quiz" icon="fa-pencil-alt" label="Quiz Management" />}
+      {showAdminQuizManagement && <NavItem to="/admin/quiz" icon="fa-pencil-alt" label="Skillset" />}
       <NavGroup icon="fa-user-clock" label="User Monitoring">
         <SubLink to="/admin/monitoring/employees" label="Employee Monitoring" />
         <SubLink to="/admin/monitoring/students" label="Student Monitoring" />
@@ -198,6 +198,7 @@ function CounselorNav() {
       <NavItem to="/counselor/announcements" icon="fa-pen-nib" label="My Announcements" />
       <NavItem to="/counselor/awards" icon="fa-award" label="Awards" />
       <NavItem to="/counselor/public-users" icon="fa-users-viewfinder" label="Public Users" />
+      <NavItem to="/counselor/interested-students" icon="fa-phone-alt" label="Interested Students" />
       <NavGroup icon="fa-calendar-check" label="Leave Request">
         <SubLink to="/counselor/leave/apply" label="Apply Leave" />
         {/* <SubLink to="/counselor/leave" label="Leave Status" /> */}

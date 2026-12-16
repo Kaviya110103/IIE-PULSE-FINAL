@@ -19,6 +19,57 @@ from rest_framework.test import APIClient
 from .daily_activity import parse_questions
 
 
+class InterestedStudentCallbackTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        from django.core import signing
+        from django.utils.crypto import salted_hmac
+        from .models import Employee, PublicUser
+
+        self.public_user = PublicUser.objects.create(
+            name='Interested Candidate', username='interested-candidate',
+            password=make_password('secret'), mobile='9000000001',
+            email='interested@example.com', branch='100ft',
+        )
+        self.session = signing.dumps({
+            'id': self.public_user.pk,
+            'credential': salted_hmac('public-session', self.public_user.password).hexdigest(),
+        }, salt='public-session')
+        self.counselor_user = User.objects.create_user('callback-counselor', password='secret')
+        Employee.objects.create(
+            user=self.counselor_user, staff_id='CALL001', email='callback-counselor@example.com',
+            first_name='Branch', last_name='Counselor', mobile_no=9000000002,
+            date_of_birth=date(1990, 1, 1), designation='counselor', branch='100ft',
+            gender='Female', address='Coimbatore',
+        )
+
+    def test_callback_requires_signed_public_session_and_is_idempotent(self):
+        url = '/api/public-users/request-callback/'
+        self.assertEqual(self.client.post(url, {}, format='json').status_code, 403)
+        self.assertEqual(self.client.post(url, {'public_session': 'invalid'}, format='json').status_code, 403)
+        first = self.client.post(url, {'public_session': self.session}, format='json')
+        self.assertEqual(first.status_code, 200)
+        self.public_user.refresh_from_db()
+        requested_at = self.public_user.callback_requested_at
+        self.assertIsNotNone(requested_at)
+        self.assertEqual(self.client.post(url, {'public_session': self.session}, format='json').status_code, 200)
+        self.public_user.refresh_from_db()
+        self.assertEqual(self.public_user.callback_requested_at, requested_at)
+
+    def test_counselor_sees_only_their_branch_requests(self):
+        from .models import PublicUser
+        self.client.post('/api/public-users/request-callback/', {'public_session': self.session}, format='json')
+        PublicUser.objects.create(
+            name='Other Branch', username='other-candidate', password=make_password('secret'),
+            branch='hopes', callback_requested_at=timezone.now(),
+        )
+        self.assertEqual(self.client.get('/api/counselor/interested-students/').status_code, 401)
+        self.client.force_authenticate(user=self.counselor_user)
+        response = self.client.get('/api/counselor/interested-students/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item['name'] for item in response.data['results']], ['Interested Candidate'])
+
+
 @unittest.skip('Google Sheet practice source replaced by admin CSV uploads')
 class SheetPracticeIntegrationTests(TestCase):
     def setUp(self):
@@ -149,22 +200,117 @@ class PublicSkillsetLimitTests(TestCase):
         state = stream_state(key)
         for number in range(30):
             self.assertIsNotNone(state['question'])
+            if number == 29:
+                self.assertFalse(state['locked'])
+                self.assertEqual(state['questions_remaining'], 1)
+                thirtieth_question_id = state['question']['id']
             state = stream_state(key, 'answer', 'A')
             if number < 29:
                 state = stream_state(key, 'next')
         self.assertTrue(state['locked'])
         self.assertEqual(state['questions_remaining'], 0)
+        self.assertEqual(state['question']['id'], thirtieth_question_id)
         with self.assertRaises(ValueError):
             stream_state(key, 'next')
         from .models import SkillsetProgress
-        started = SkillsetProgress.objects.get(learner_key=key).public_window_started_at
+        progress = SkillsetProgress.objects.get(learner_key=key)
+        started = progress.public_window_started_at
+        self.assertEqual(progress.public_window_answer_count, 30)
         with patch('connect.skillset_stream.timezone.now', return_value=started + timedelta(hours=12, seconds=1)):
             state = stream_state(key, 'next')
             self.assertFalse(state['locked'])
             self.assertEqual(state['questions_remaining'], 30)
             self.assertIsNotNone(state['question'])
+            self.assertNotEqual(state['question']['id'], thirtieth_question_id)
             state = stream_state(key, 'answer', 'A')
             self.assertEqual(state['questions_remaining'], 29)
+
+    def test_public_lock_wait_starts_after_thirtieth_answer(self):
+        from .models import SkillsetProgress
+        from .skillset_stream import stream_state
+
+        key = 'public:456'
+        first_answer_at = timezone.now()
+        with patch('connect.skillset_stream.timezone.now', return_value=first_answer_at):
+            state = stream_state(key)
+            for _ in range(29):
+                state = stream_state(key, 'answer', 'A')
+                self.assertFalse(state['locked'])
+                state = stream_state(key, 'next')
+
+        thirtieth_answer_at = first_answer_at + timedelta(hours=2)
+        with patch('connect.skillset_stream.timezone.now', return_value=thirtieth_answer_at):
+            self.assertEqual(state['questions_remaining'], 1)
+            state = stream_state(key, 'answer', 'A')
+        self.assertTrue(state['locked'])
+        self.assertEqual(state['unlock_at'], (thirtieth_answer_at + timedelta(hours=12)).isoformat())
+        self.assertEqual(SkillsetProgress.objects.get(learner_key=key).public_window_answer_count, 30)
+
+    def test_public_progress_reviews_only_answered_questions(self):
+        from django.core import signing
+        from django.utils.crypto import salted_hmac
+        from .models import PublicUser
+        from .skillset_stream import stream_state
+
+        public = PublicUser.objects.create(
+            name='Review Learner', username='review-learner',
+            password=make_password('secret'),
+        )
+        session = signing.dumps({
+            'id': public.pk,
+            'credential': salted_hmac('public-session', public.password).hexdigest(),
+        }, salt='public-session')
+        state = stream_state(f'public:{public.pk}')
+        answered_text = state['question']['question_text']
+        stream_state(f'public:{public.pk}', 'answer', 'B')
+        response = self.client.get('/api/quiz/practice/progress/', {'public_session': session})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['answered_count'], 1)
+        self.assertEqual(response.data['wrong_count'], 1)
+        self.assertEqual(response.data['accuracy'], 0)
+        self.assertEqual(len(response.data['recent_answers']), 1)
+        self.assertEqual(response.data['recent_answers'][0]['question_text'], answered_text)
+        self.assertEqual(response.data['recent_answers'][0]['selected_text'], 'No')
+        self.assertEqual(response.data['recent_answers'][0]['correct_text'], 'Yes')
+        self.assertEqual(response.data['recent_attempt']['answered_count'], 1)
+        self.assertIsNotNone(response.data['recent_attempt']['date'])
+        self.assertEqual(response.data['overall_progress_percentage'], 3.1)
+        self.assertNotIn('published_count', response.data)
+
+    def test_public_progress_keeps_cumulative_count_across_windows(self):
+        from django.core import signing
+        from django.utils.crypto import salted_hmac
+        from .models import PublicUser, Quiz, QuizQuestion, SkillsetProgress
+
+        quiz = Quiz.objects.get(title='Open practice')
+        QuizQuestion.objects.bulk_create([
+            QuizQuestion(quiz=quiz, question_number=i, question_text=f'Question {i}',
+                         option_a='Yes', option_b='No', correct_answer='A')
+            for i in range(33, 1201)
+        ])
+
+        public = PublicUser.objects.create(
+            name='Returning Learner', username='returning-learner',
+            password=make_password('secret'),
+        )
+        SkillsetProgress.objects.create(
+            learner_key=f'public:{public.pk}', correct_count=42, wrong_count=18,
+            public_window_started_at=timezone.now(), public_window_answer_count=30,
+        )
+        session = signing.dumps({
+            'id': public.pk,
+            'credential': salted_hmac('public-session', public.password).hexdigest(),
+        }, salt='public-session')
+        response = self.client.get('/api/quiz/practice/progress/', {'public_session': session})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['answered_count'], 60)
+        self.assertEqual(response.data['correct_count'], 42)
+        self.assertEqual(response.data['wrong_count'], 18)
+        self.assertEqual(response.data['accuracy'], 70)
+        self.assertEqual(response.data['overall_progress_percentage'], 5.0)
+        self.assertEqual(response.data['recent_attempt']['answered_count'], 30)
 
     def test_enrolled_student_has_no_question_limit(self):
         from .skillset_stream import stream_state
@@ -198,6 +344,8 @@ class PublicSkillsetLimitTests(TestCase):
         self.assertEqual(send_due_public_practice_unlocks(), 0)
         self.assertEqual(send_push.call_count, 2)
         self.assertEqual(send_push.call_args.args[0], [public.pk])
+        self.assertEqual(send_push.call_args.args[1], 'Continue your practice')
+        self.assertEqual(send_push.call_args.args[3:], ('/welcome',))
 
     @patch('connect.push.send_public_push')
     def test_unlock_push_waits_twelve_hours(self, send_push):
@@ -212,6 +360,46 @@ class PublicSkillsetLimitTests(TestCase):
         )
         self.assertEqual(send_due_public_practice_unlocks(now=started + timedelta(hours=11, minutes=59)), 0)
         send_push.assert_not_called()
+
+
+class SharedContentPushTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=User.objects.create_superuser(
+            username='content-admin', password='secret', email='admin@example.com',
+        ))
+
+    @patch('connect.api_views.queue_all_public_push')
+    @patch('connect.api_views._push_enrolled_students')
+    def test_uploads_notify_both_audiences(self, enrolled_push, public_push):
+        from PIL import Image
+
+        image = io.BytesIO()
+        Image.new('RGB', (2, 2), 'white').save(image, format='PNG')
+        cases = [
+            ('/api/gallery/', {'title': 'Open day', 'image': ('photo.png', image.getvalue(), 'image/png')}, 'gallery', 'New gallery photo'),
+            ('/api/vlogs/', {'title': 'Campus tour', 'video': ('tour.mp4', b'video', 'video/mp4')}, 'gallery', 'New gallery video'),
+            ('/api/awards/', {'title': 'Student award', 'image': ('award.png', image.getvalue(), 'image/png')}, 'awards', 'New award'),
+            ('/api/calendar-events/', {'event_name': 'Open house', 'event_date': '2026-12-20',
+                                       'event_time': '10:00:00', 'message': 'Meet the trainers.'}, 'calendar', 'Upcoming New Event'),
+        ]
+        with tempfile.TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            for url, values, module, title in cases:
+                with self.subTest(url=url):
+                    enrolled_push.reset_mock()
+                    public_push.reset_mock()
+                    payload = {key: SimpleUploadedFile(*value) if isinstance(value, tuple) else value
+                               for key, value in values.items()}
+                    response = self.client.post(url, payload, format='json' if module == 'calendar' else 'multipart')
+                    self.assertEqual(response.status_code, 201, response.data)
+                    self.assertEqual(enrolled_push.call_count, 1)
+                    self.assertEqual(public_push.call_count, 1)
+                    self.assertEqual(enrolled_push.call_args.args[0], title)
+                    self.assertEqual(enrolled_push.call_args.args[:1], public_push.call_args.args[:1])
+                    self.assertEqual(enrolled_push.call_args.args[2], '/welcome')
+                    self.assertEqual(public_push.call_args.args[2], '/welcome')
+                    self.assertEqual(enrolled_push.call_args.args[3], {'module': module})
+                    self.assertEqual(public_push.call_args.args[3], {'module': module})
 
 
 class StudentPushNotificationTests(TestCase):
@@ -285,6 +473,19 @@ class StudentPushNotificationTests(TestCase):
         self.assertEqual(welcome.call_args.args[0], [self.user.id])
         self.assertEqual(self.client.post(url, payload).status_code, 200)
         welcome.assert_called_once()
+
+    @patch('connect.api_views.queue_all_public_push')
+    @patch('connect.api_views._push_enrolled_students')
+    def test_admin_csv_publication_waits_for_daily_challenge_push(self, enrolled_push, public_push):
+        from .models import Quiz
+
+        admin = User.objects.create_superuser(username='publish-admin', password='secret')
+        quiz = Quiz.objects.create(title='Aptitude skills', quiz_scope='admin_global', audience='both')
+        self.client.force_authenticate(user=admin)
+        result = self.client.patch(f'/api/quiz/{quiz.pk}/toggle-publish/', {}, format='json')
+        self.assertEqual(result.status_code, 200)
+        enrolled_push.assert_not_called()
+        public_push.assert_not_called()
 
     @patch('connect.api_views.queue_student_push')
     def test_admin_announcement_push_respects_student_audience(self, queue):
@@ -1803,6 +2004,34 @@ class ParallelCourseWorkflowTests(TransactionTestCase):
                 assigned_by=self.trainer_one_user,
             )
 
+    @patch('connect.api_views._push_batch_students')
+    def test_material_pushes_only_when_newly_available(self, push):
+        self.client.force_authenticate(user=self.trainer_one_user)
+        with tempfile.TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            direct = self.client.post('/api/materials/upload/', {
+                'title': 'Lesson notes', 'batch': self.batch_one.pk,
+                'file': SimpleUploadedFile('notes.pdf', b'%PDF-1.4\n', content_type='application/pdf'),
+            }, format='multipart')
+            self.assertEqual(direct.status_code, 201, direct.data)
+            self.assertEqual(push.call_args.args[0], self.batch_one)
+            self.assertEqual(push.call_args.args[3], '/materials')
+
+            push.reset_mock()
+            uploaded = self.client.post('/api/material-library/upload/', {
+                'title': 'Library notes',
+                'file': SimpleUploadedFile('library.pdf', b'%PDF-1.4\n', content_type='application/pdf'),
+            }, format='multipart')
+            self.assertEqual(uploaded.status_code, 201, uploaded.data)
+            push.assert_not_called()
+            payload = {'material': uploaded.data['id'], 'batch_ids': [self.batch_one.pk]}
+            assigned = self.client.post('/api/material-library/assign/', payload, format='json')
+            self.assertEqual(assigned.status_code, 200, assigned.data)
+            self.assertEqual(push.call_count, 1)
+            self.assertEqual(push.call_args.args[0], self.batch_one)
+            self.assertEqual(push.call_args.args[3], '/materials')
+            self.assertEqual(self.client.post('/api/material-library/assign/', payload, format='json').status_code, 200)
+            self.assertEqual(push.call_count, 1)
+
     def test_shared_daily_challenge_lifecycle(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
         from unittest.mock import patch
@@ -2426,7 +2655,8 @@ class StaffWorkflowRegressionTests(TestCase):
         self.assertEqual(response.data['summary']['overall_assignment_count'], 1)
         self.assertTrue(response.data['results'][0]['assigned_batches'][0]['assigned_at'])
 
-    def test_current_trainer_can_resolve_student_support_request(self):
+    @patch('connect.api_views.queue_student_push')
+    def test_current_trainer_can_resolve_student_support_request(self, push):
         request = StudentSupportRequest.objects.create(student=self.student_user, message='Need help')
         self.client.force_authenticate(user=self.current_user)
 
@@ -2435,6 +2665,76 @@ class StaffWorkflowRegressionTests(TestCase):
         self.assertEqual(response.status_code, 200)
         request.refresh_from_db()
         self.assertEqual(request.status, 'resolved')
+        self.assertEqual(push.call_args.args[0], [self.student_user.id])
+        self.assertEqual(push.call_args.args[3], '/support')
+        self.assertEqual(self.client.patch(f'/api/employee/student-support/{request.id}/resolve/').status_code, 200)
+        self.assertEqual(push.call_count, 1)
+
+    @patch('connect.api_views.queue_student_push')
+    def test_staff_doubt_reply_pushes_to_student(self, push):
+        session = CourseSession.objects.create(batch=self.batch, session_number=1, title='Lesson')
+        progress = Student_Session_Progress.objects.create(student=self.student, session=session)
+        self.client.force_authenticate(user=self.current_user)
+
+        response = self.client.post(f'/api/doubts/{progress.id}/reply/', {'reply': 'Review the example.'})
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(push.call_args.args[0], [self.student_user.id])
+        self.assertEqual(push.call_args.args[3], '/studentdesk')
+
+    @patch('connect.api_views.queue_student_push')
+    def test_admin_support_resolution_pushes_only_on_transition(self, push):
+        admin = User.objects.create_superuser(username='support-admin', password='pass123')
+        self.client.force_authenticate(user=admin)
+        first = StudentSupportRequest.objects.create(student=self.student_user, message='First issue')
+        second = StudentSupportRequest.objects.create(student=self.student_user, message='Second issue')
+
+        first_url = f'/api/admin/student-support/{first.id}/update/'
+        self.assertEqual(self.client.patch(first_url, {'status': 'resolved'}, format='json').status_code, 200)
+        self.assertEqual(self.client.patch(first_url, {'status': 'resolved'}, format='json').status_code, 200)
+        second_url = f'/api/admin/support/{second.id}/update/'
+        self.assertEqual(self.client.patch(second_url, {'type': 'student', 'status': 'resolved'}, format='json').status_code, 200)
+
+        self.assertEqual(push.call_count, 2)
+        for call in push.call_args_list:
+            self.assertEqual(call.args[0], [self.student_user.id])
+            self.assertEqual(call.args[3], '/support')
+
+    @patch('connect.api_views.queue_student_push')
+    def test_leave_decisions_notify_student_once_each(self, push):
+        self.client.force_authenticate(user=self.current_user)
+        for index, decision in enumerate(('approved', 'rejected'), start=1):
+            leave = StudentLeaveApplication.objects.create(
+                student=self.student, assigned_staff=self.current_staff, leave_type='casual',
+                start_date=date(2026, 2, index), end_date=date(2026, 2, index),
+                number_of_days=1, reason='Test leave', contact_info='9000000103',
+            )
+            url = f'/api/staff/student-leave/{leave.id}/process/'
+            self.assertEqual(self.client.patch(url, {'status': decision}, format='json').status_code, 200)
+            self.assertEqual(self.client.patch(url, {'status': decision}, format='json').status_code, 200)
+        self.assertEqual(push.call_count, 2)
+        for call in push.call_args_list:
+            self.assertEqual(call.args[0], [self.student_user.id])
+            self.assertEqual(call.args[3], '/leavehistory')
+
+    @patch('connect.api_views.queue_student_push')
+    @patch('connect.api_views.extract_sessions_from_logsheet', return_value=[])
+    def test_new_batch_assignment_pushes_once(self, _extract, push):
+        new_batch = Batches.objects.create(
+            batch_number='WORK-B2', course_type='software', course_name=self.course,
+            faculty=self.current_staff, start_date=self.batch.start_date,
+            end_date=self.batch.end_date, batch_timing='evening', branch='100ft',
+        )
+        self.client.force_authenticate(user=self.current_user)
+        url = f'/api/students/{self.student.student_id}/assign-staff/'
+        payload = {'batch_ids': [new_batch.id]}
+
+        first = self.client.post(url, payload, format='json')
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertEqual(push.call_args.args[0], [self.student_user.id])
+        self.assertEqual(push.call_args.args[3], '/home')
+        self.assertEqual(self.client.post(url, payload, format='json').status_code, 200)
+        self.assertEqual(push.call_count, 1)
 
     def test_student_completion_does_not_auto_complete_trainer_session(self):
         session = CourseSession.objects.create(batch=self.batch, session_number=1, title='Completed legacy session')
@@ -2484,7 +2784,8 @@ class StaffWorkflowRegressionTests(TestCase):
         self.assertFalse(Student_Session_Progress.objects.get(student=self.student, session=session).staff_completed)
         self.assertFalse(StudentSessionStatus.objects.get(student=self.student, session=session).staff_completed)
 
-    def test_reassignment_keeps_one_student_batch_and_carries_trainer_logsheet(self):
+    @patch('connect.api_views.queue_student_push')
+    def test_reassignment_keeps_one_student_batch_and_carries_trainer_logsheet(self, push):
         counselor_user = User.objects.create_user('workflow-counselor', password='pass123')
         counselor = Employee.objects.create(
             user=counselor_user, staff_id='WORK003', email='counselor@example.com',
@@ -2536,6 +2837,8 @@ class StaffWorkflowRegressionTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(push.call_args.args[0], [self.student_user.id])
+        self.assertEqual(push.call_args.args[3], '/home')
         self.assertFalse(StudentBatchEnrollment.objects.get(student=self.student, batch=self.batch).is_active)
         self.assertTrue(StudentBatchEnrollment.objects.get(student=self.student, batch=target_batch).is_active)
         target_session = CourseSession.objects.get(batch=target_batch, session_number=1)
@@ -2686,6 +2989,21 @@ class StudentCompletionReportTests(TestCase):
         self.fee = FeePayment.objects.create(student=self.student, batch=self.batch, total_fee=1200, amount_paid=700, balance=500)
         FeeTransaction.objects.create(fee_payment=self.fee, amount=300, payment_mode='upi', notes='First installment')
         FeeTransaction.objects.create(fee_payment=self.fee, amount=400, payment_mode='cash', notes='Second installment')
+
+    @patch('connect.api_views.queue_student_push')
+    def test_certificate_publish_notifies_owner_once(self, push):
+        admin = User.objects.create_superuser(username='certificate-admin', password='pass123')
+        self.client.force_authenticate(user=admin)
+        url = f'/api/completed-students/{self.completed.id}/certificate/publish/'
+        checks = {'payments_completed': True, 'sessions_completed': True, 'assessments_completed': True}
+
+        first = self.client.post(url, checks, format='json')
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertEqual(set(push.call_args.args[0]), {self.student_user.id})
+        self.assertEqual(push.call_args.args[3], '/course-documents')
+        self.assertEqual(push.call_args.args[4], {'mode': 'certificates'})
+        self.assertEqual(self.client.post(url, checks, format='json').status_code, 200)
+        self.assertEqual(push.call_count, 1)
 
     def test_student_can_only_access_own_detailed_completion_report(self):
         self.client.force_authenticate(user=self.student_user)

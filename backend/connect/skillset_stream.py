@@ -123,6 +123,8 @@ def stream_state(learner_key, action=None, answer=None):
                                 progress.public_window_started_at = timezone.now()
                                 progress.public_unlock_notified_at = None
                             progress.public_window_answer_count += 1
+                            if progress.public_window_answer_count == PUBLIC_QUESTION_LIMIT:
+                                progress.public_window_started_at = timezone.now()
                         if answer == question.correct_answer:
                             progress.correct_count += 1
                         else:

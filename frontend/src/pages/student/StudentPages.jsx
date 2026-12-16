@@ -60,12 +60,12 @@ const IIE_PROUD_SLIDES = [
   },
   {
     kicker: 'IIE Prouds',
-    title: 'Career Help',
-    subtitle: 'Skills to Jobs',
-    note: 'Train • Guide • Place',
-    icon: 'fa-briefcase',
+    title: 'Our Social Links',
+    subtitle: 'Stay connected with IIE',
+    icon: 'fa-share-alt',
     color: '#16A34A',
     softColor: '#DCFCE7',
+    showSocial: true,
   },
   {
     kicker: 'IIE Prouds',
@@ -85,6 +85,13 @@ const IIE_PROUD_SLIDES = [
     color: '#EC4899',
     softColor: '#FCE7F3',
   },
+]
+
+const IIE_SOCIAL_LINKS = [
+  { label: 'Facebook', icon: 'fab fa-facebook-f', url: 'https://www.facebook.com/share/1B52k1NCH7/', color: '#81adff' },
+  { label: 'Instagram', icon: 'fab fa-instagram', url: 'https://www.instagram.com/iie_indra_institute?igsh=MXB1OW03N3QyNmV2ag==', color: '#f68ec8' },
+  { label: 'YouTube', icon: 'fab fa-youtube', url: 'https://youtube.com/@learnwithiie?si=BMpOBSpsaclE7ILw', color: '#ff8e88' },
+  { label: 'Website', icon: 'fas fa-globe', url: 'https://indrainstitute.com/', color: '#80e0c5' },
 ]
 
 // ── Global Styles ─────────────────────────────────────────────────────────
@@ -345,6 +352,12 @@ export function StudentStyles() {
         gap: 22px;
         animation: studentProudIn .42s ease both;
       }
+      .student-proud-social-slide { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 17px; }
+      .student-proud-social-slide .student-proud-title { margin: 0; font-size: 31px; }
+      .student-proud-social-links { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; width: 100%; }
+      .student-proud-social-link { min-width: 0; min-height: 78px; display: flex; align-items: center; justify-content: center; gap: 12px; border: 1px solid rgba(255,255,255,.2); border-radius: 8px; background: rgba(255,255,255,.09); color: #fff; font-size: 18px; font-weight: 800; text-decoration: none; transition: background .2s, transform .2s; }
+      .student-proud-social-link:hover, .student-proud-social-link:focus-visible { background: rgba(255,255,255,.18); transform: translateY(-3px); }
+      .student-proud-social-link i { font-size: 27px; }
       .student-proud-kicker {
         display: inline-flex;
         align-items: center;
@@ -975,6 +988,11 @@ export function StudentStyles() {
         100% { transform: scale(5.8); opacity: 0; }
       }
       @media (max-width: 640px) {
+        .student-proud-social-slide { gap: 12px; text-align: left; }
+        .student-proud-social-slide .student-proud-title { font-size: 27px; }
+        .student-proud-social-links { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .student-proud-social-link { min-height: 61px; gap: 8px; font-size: 14px; }
+        .student-proud-social-link i { font-size: 22px; }
         .student-proud-slide {
           grid-template-columns: minmax(0, 1fr);
           height: 330px;
@@ -1463,7 +1481,15 @@ export function IIEProudCarousel({ activeIndex }) {
 
   return (
     <div className="student-card student-proud-card">
-      <div key={slide.title} className="student-proud-slide">
+      {slide.showSocial ? <div key={slide.title} className="student-proud-slide student-proud-social-slide">
+        <div className="student-proud-kicker" style={{ backgroundColor: slide.softColor, color: slide.color }}><i className="fas fa-share-alt" /> IIE Prouds</div>
+        <h2 className="student-proud-title">Our Social Links</h2>
+        <div className="student-proud-social-links">
+          {IIE_SOCIAL_LINKS.map(link => <a key={link.label} className="student-proud-social-link" href={link.url} target="_blank" rel="noopener noreferrer" aria-label={`Visit IIE on ${link.label}`}>
+            <i className={link.icon} style={{ color: link.color }} aria-hidden="true" /><span>{link.label}</span>
+          </a>)}
+        </div>
+      </div> : <div key={slide.title} className="student-proud-slide">
         <div>
           <div className="student-proud-kicker" style={{ backgroundColor: slide.softColor, color: slide.color }}>
             <i className={`fas ${slide.icon}`} />
@@ -1504,7 +1530,7 @@ export function IIEProudCarousel({ activeIndex }) {
             </div>
           )}
         </div>
-      </div>
+      </div>}
     </div>
   )
 }
@@ -1577,7 +1603,7 @@ export function StudentDashboard() {
   useEffect(() => {
     const timer = setInterval(() => {
       setActiveProudIndex(index => (index + 1) % IIE_PROUD_SLIDES.length)
-    }, 2000)
+    }, 5000)
     return () => clearInterval(timer)
   }, [])
 

@@ -1,0 +1,18 @@
+.interested-students { padding: 24px; color: var(--text); }
+.interested-students-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+.interested-students-head h1 { margin: 0; font-size: 25px; }
+.interested-students-head p { margin: 5px 0 0; color: var(--text-secondary); }
+.interested-refresh { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--border); border-radius: 6px; color: inherit; background: var(--surface); cursor: pointer; }
+.interested-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding: 20px 0; color: var(--text-secondary); }
+.interested-search { display: flex; align-items: center; gap: 9px; width: min(100%, 420px); padding: 0 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+.interested-search input { width: 100%; height: 42px; border: 0; outline: 0; color: var(--text); background: transparent; }
+.interested-search input::placeholder { color: var(--text-secondary); }
+.interested-table-scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
+.interested-table { width: 100%; min-width: 900px; border-collapse: collapse; text-align: left; }
+.interested-table th, .interested-table td { padding: 13px 15px; border-bottom: 1px solid var(--border); }
+.interested-table th { color: var(--text-secondary); background: var(--surface2); font-size: 12px; text-transform: uppercase; }
+.interested-table td { color: var(--text); }
+.interested-table tr:last-child td { border-bottom: 0; }
+.interested-table small { display: block; margin-top: 3px; color: var(--text-secondary); }
+.interested-call { display: inline-flex; align-items: center; gap: 6px; color: #17613b; font-weight: 700; text-decoration: none; }
+.interested-state { padding: 24px; color: var(--text-secondary); }

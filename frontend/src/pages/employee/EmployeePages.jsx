@@ -2674,6 +2674,7 @@ export function MaterialLibrary() {
   const [deleteId, setDeleteId] = useState(null)
   // No filter is applied until staff explicitly chooses one and clicks Apply.
   const [filters, setFilters] = useState({ search: '', batch: '', month: '' })
+  const [appliedFilters, setAppliedFilters] = useState({ search: '', batch: '', month: '' })
   const [materialSummary, setMaterialSummary] = useState({
     selected_month: null,
     month_upload_count: 0,
@@ -2756,7 +2757,13 @@ export function MaterialLibrary() {
   const clearFilters = () => {
     const defaults = { search: '', batch: '', month: '' }
     setFilters(defaults)
-    load({})
+    setAppliedFilters(defaults)
+    load(defaults)
+  }
+
+  const applyFilters = () => {
+    setAppliedFilters({ ...filters })
+    load(filters)
   }
 
   const summaryMonth = materialSummary.selected_month
@@ -2810,7 +2817,7 @@ export function MaterialLibrary() {
             <input className="employee-input" type="month" value={filters.month} onChange={e => setFilters(p => ({ ...p, month: e.target.value }))} />
           </div>
           <div style={{ display: 'flex', gap: 10 }}>
-            <button className="employee-btn employee-btn-primary" onClick={() => load(filters)}><i className="fas fa-search" /> Apply</button>
+            <button className="employee-btn employee-btn-primary" onClick={applyFilters}><i className="fas fa-search" /> Apply</button>
             <button className="employee-btn employee-btn-ghost" onClick={clearFilters}><i className="fas fa-times" /> Clear</button>
           </div>
         </div>
@@ -2879,8 +2886,8 @@ export function MaterialLibrary() {
         )}
       </div>
 
-      {showUpload && <LibraryUploadModal onClose={() => setShowUpload(false)} onSaved={() => { setShowUpload(false); load() }} />}
-      {assignMaterial && <LibraryAssignModal material={assignMaterial} batches={batches} onClose={() => setAssignMaterial(null)} onSaved={() => { setAssignMaterial(null); load() }} />}
+      {showUpload && <LibraryUploadModal onClose={() => setShowUpload(false)} onSaved={() => { setShowUpload(false); load(appliedFilters) }} />}
+      {assignMaterial && <LibraryAssignModal material={assignMaterial} batches={batches} onClose={() => setAssignMaterial(null)} onSaved={() => { setAssignMaterial(null); load(appliedFilters) }} />}
       {viewAssignedMaterial && (
         <Modal open onClose={() => setViewAssignedMaterial(null)} title="Assigned Batches" size="md">
           <div style={{ display: 'grid', gap: 10 }}>
@@ -2928,7 +2935,7 @@ export function MaterialLibrary() {
                 await api.delete(`/material-library/${deleteId}/delete/`)
                 toast.success('Deleted')
                 setDeleteId(null)
-                load()
+                load(appliedFilters)
               } catch (err) {
                 toast.error(err.response?.data?.error || 'Delete failed')
               }
@@ -5574,6 +5581,7 @@ export function TestResults() {
   const [results, setResults] = useState([])
   const [loading, setLoading] = useState(false)
   const [selectedBatch, setSelectedBatch] = useState('all')
+  const [studentSearch, setStudentSearch] = useState('')
   const [batches, setBatches] = useState([])
   const [searched, setSearched] = useState(true)
   const [marks, setMarks] = useState({})
@@ -5608,6 +5616,10 @@ export function TestResults() {
     loadResults(batchId)
   }
 
+  const filteredResults = results.filter(result =>
+    `${result.student_name || ''} ${result.student_id || ''}`.toLowerCase().includes(studentSearch.trim().toLowerCase())
+  )
+
   const saveMark = async (result) => {
     const mark = marks[result.id]
     if (mark === '' || mark == null) return toast.error('Enter mark')
@@ -5630,29 +5642,31 @@ export function TestResults() {
     <div className="employee-root">
       <Styles />
       <StaffAssessmentTabs type="test" active="results" />
-      <PH title="📊 Test Results" sub="Select a batch to view student test performances" />
+      <PH title="📊 Test Results" sub="Filter student test performances by batch or name" />
 
       <div className="employee-card" style={{ marginBottom: 20 }}>
-        <div style={{ padding: 20 }}>
-          <label className="employee-label">Select Batch</label>
-          <select
-            className="employee-select"
-            style={{ maxWidth: 350 }}
-            value={selectedBatch}
-            onChange={handleBatchChange}
-          >
-            <option value="all">All Batches</option>
-            {batches.map(batch => (
-              <option key={batch.id} value={batch.id}>
-                {getBatchDisplayName(batch)} — {batch.course_name_display}
-              </option>
-            ))}
-          </select>
+        <div style={{ padding: 20, display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+          <div style={{ flex: '1 1 280px', maxWidth: 350 }}>
+            <label className="employee-label" htmlFor="test-results-batch">Batch</label>
+            <select id="test-results-batch" className="employee-select" value={selectedBatch} onChange={handleBatchChange}>
+              <option value="all">All Batches</option>
+              {batches.map(batch => (
+                <option key={batch.id} value={batch.id}>
+                  {getBatchDisplayName(batch)} — {batch.course_name_display}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div style={{ flex: '1 1 240px', maxWidth: 350 }}>
+            <label className="employee-label" htmlFor="test-results-student">Student name</label>
+            <input id="test-results-student" className="employee-input" type="search" value={studentSearch}
+              onChange={e => setStudentSearch(e.target.value)} placeholder="Search name or ID" />
+          </div>
         </div>
       </div>
 
       <div className="employee-card">
-        <SH title="Test Results" count={results.length} />
+        <SH title="Test Results" count={filteredResults.length} />
 
         {!searched ? (
           <div style={{ padding: 60, textAlign: 'center', color: T.slate }}>
@@ -5661,8 +5675,8 @@ export function TestResults() {
           </div>
         ) : loading ? (
           <Spin />
-        ) : results.length === 0 ? (
-          <Empty msg="No test results found for this batch" icon="fa-file-alt" />
+        ) : filteredResults.length === 0 ? (
+          <Empty msg="No test results match these filters" icon="fa-file-alt" />
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table className="employee-table">
@@ -5681,7 +5695,7 @@ export function TestResults() {
                 </tr>
               </thead>
               <tbody>
-                {results.map((result, idx) => (
+                {filteredResults.map((result, idx) => (
                   <tr key={result.id || idx}>
                     <td style={{ color: T.slate, fontSize: 12 }}>{idx + 1}</td>
                     <td style={{ fontWeight: 600 }}>{result.student_name || '—'}</td>
@@ -6212,7 +6226,7 @@ export function ManageQuizzes() {
       <Styles />
       {!isAdminQuiz && <StaffAssessmentTabs type="quiz" active="manage" />}
       <PH
-        title="Manage Quizzes"
+        title={isAdminQuiz ? 'Manage Skillset' : 'Manage Quizzes'}
         sub={isAdminQuiz ? 'Upload questions for all students and public users' : 'Assign your uploaded quizzes to one or more batches'}
         btn={
           <button className="employee-btn employee-btn-primary" onClick={() => window.location.href = isAdminQuiz ? '/admin/quiz?tab=upload' : '/employee/quiz/upload'}>

@@ -1972,11 +1972,7 @@ class GalleryItemListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         item = serializer.save(uploaded_by=self.request.user)
-        _push_enrolled_students(
-            'New gallery update', f'{item.title} was added to the gallery.',
-            '/welcome', {'module': 'gallery'},
-        )
-        queue_all_public_push('New gallery update', f'{item.title} was added to the gallery.', '/welcome', {'module': 'gallery'})
+        _notify_shared_content('New gallery photo', f'{item.title} was added to the gallery.', 'gallery')
 
 
 class GalleryItemDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -2015,7 +2011,8 @@ class AwardItemListCreateView(generics.ListCreateAPIView):
         return super().create(request, *args, **kwargs)
 
     def perform_create(self, serializer):
-        serializer.save(uploaded_by=self.request.user)
+        item = serializer.save(uploaded_by=self.request.user)
+        _notify_shared_content('New award', f'{item.title} was added to Awards.', 'awards')
 
 
 class AwardItemDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -2050,7 +2047,8 @@ class VlogItemListCreateView(generics.ListCreateAPIView):
         return [IsAdminUser()]
 
     def perform_create(self, serializer):
-        serializer.save(uploaded_by=self.request.user)
+        item = serializer.save(uploaded_by=self.request.user)
+        _notify_shared_content('New gallery video', f'{item.title} was added to the gallery.', 'gallery')
 
 
 class VlogItemDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -2113,11 +2111,7 @@ class CalendarEventListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         item = serializer.save(uploaded_by=self.request.user)
-        _push_enrolled_students(
-            'New institute event', f'{item.event_name} was added to the calendar.',
-            '/welcome', {'module': 'calendar'},
-        )
-        queue_all_public_push('Upcoming IIE event', f'{item.event_name} was added to the calendar.', '/welcome', {'module': 'calendar'})
+        _notify_shared_content('Upcoming New Event', f'{item.event_name} was added to the calendar.', 'calendar')
 
     def create(self, request, *args, **kwargs):
         data = request.data.copy()
@@ -2820,6 +2814,13 @@ def _push_enrolled_students(title, body, route, data=None):
     registered = StudentPushToken.objects.values_list('user_id', flat=True)
     user_ids = Students.objects.filter(user_id__in=registered).values_list('user_id', flat=True)
     queue_student_push(user_ids, title, body, route, data)
+
+
+def _notify_shared_content(title, body, module):
+    route = '/welcome'
+    data = {'module': module}
+    _push_enrolled_students(title, body, route, data)
+    queue_all_public_push(title, body, route, data)
 
 
 def _push_batch_students(batch, title, body, route):
@@ -3723,6 +3724,11 @@ from .models import FeePayment, FeeTransaction
 def assign_staff_to_student(request, student_id):
     try:
         student = Students.objects.get(student_id=student_id)
+        previous_batch_ids = set(StudentBatchEnrollment.objects.filter(
+            student=student, is_active=True,
+        ).values_list('batch_id', flat=True))
+        if student.assigned_batch_id:
+            previous_batch_ids.add(student.assigned_batch_id)
         staff_id = request.data.get('staff_id')
         staff_ids = _request_id_list(request.data, 'staff_ids', 'staff')
         if staff_id and not staff_ids:
@@ -3858,6 +3864,14 @@ def assign_staff_to_student(request, student_id):
                 f"New Student Assigned: {student.first_name} {student.last_name or ''} has been assigned to batch {', '.join(batch.batch_number for batch in assigned_batches) if assigned_batches else (student.assigned_batch.batch_number if student.assigned_batch else 'N/A')}.",
                 True,
             )
+        if student.user_id:
+            for batch in assigned_batches:
+                if batch.id not in previous_batch_ids:
+                    queue_student_push(
+                        [student.user_id], 'Batch assigned',
+                        f'You have been assigned to {batch.batch_code or batch.batch_number}. Open your dashboard for details.',
+                        '/home',
+                    )
         return Response({'message': 'Assigned successfully.', 'student': StudentSerializer(student).data})
 
     except (Students.DoesNotExist, Employee.DoesNotExist, Batches.DoesNotExist):
@@ -4754,6 +4768,10 @@ class StudyMaterialCreateView(generics.CreateAPIView):
             _assign_material_to_batch(material, material.batch_id, emp)
         except Batches.DoesNotExist:
             pass
+        _push_batch_students(
+            batch, 'New study material',
+            f'{material.title} is available in your Study Materials.', '/materials',
+        )
         headers = self.get_success_headers(serializer.data)
         return Response(
             StudyMaterialSerializer(material, context=self.get_serializer_context()).data,
@@ -4923,6 +4941,7 @@ def material_library_assign(request):
 
     created_count = 0
     assignment_ids = []
+    newly_assigned_batch_ids = set()
     with transaction.atomic():
         if replace_assignments:
             selected_batch_ids = [batch.id for batch in batches]
@@ -4941,9 +4960,18 @@ def material_library_assign(request):
             try:
                 assignment, created = _assign_material_to_batch(material, batch.id, emp)
                 created_count += 1 if created else 0
+                if created:
+                    newly_assigned_batch_ids.add(batch.id)
                 assignment_ids.append(assignment.id)
             except ValueError as exc:
                 return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    for batch in batches:
+        if batch.id in newly_assigned_batch_ids:
+            _push_batch_students(
+                batch, 'New study material',
+                f'{material.title} is available in your Study Materials.', '/materials',
+            )
 
     return Response({
         'message': f'Material assigned to {len(batches)} batch(es).',
@@ -6255,8 +6283,13 @@ def staff_resolve_student_support(request, pk):
     if not support:
         return Response({'error': 'Support request not found'}, status=404)
 
-    support.status = 'resolved'
-    support.save(update_fields=['status', 'updated_at'])
+    if support.status != 'resolved':
+        support.status = 'resolved'
+        support.save(update_fields=['status', 'updated_at'])
+        queue_student_push(
+            [support.student_id], 'Support request resolved',
+            'Your support request has been resolved. Open Support to review it.', '/support',
+        )
     return Response(StudentSupportRequestSerializer(support).data)
 class CounselorSupportListView(generics.ListCreateAPIView):
     queryset = CounselorSupportRequest.objects.all().order_by('-created_at')
@@ -7159,6 +7192,44 @@ def _practice_learner(request):
         return None, None, []
 
 
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def public_user_request_callback(request):
+    student, public_user, _ = _practice_learner(request)
+    if student or not public_user:
+        return Response({'error': 'Please sign in to request a call.'}, status=403)
+    if not public_user.callback_requested_at:
+        PublicUser.objects.filter(pk=public_user.pk, callback_requested_at__isnull=True).update(
+            callback_requested_at=timezone.now()
+        )
+        public_user.refresh_from_db(fields=['callback_requested_at'])
+    return Response({'success': True, 'requested_at': public_user.callback_requested_at})
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def counselor_interested_students(request):
+    employee = Employee.objects.filter(user=request.user, designation__iexact='counselor').first()
+    if not employee:
+        return Response({'error': 'Counselor access required.'}, status=403)
+    candidates = PublicUser.objects.filter(
+        branch__iexact=str(employee.branch or '').strip(),
+        enrolled_student__isnull=True,
+        callback_requested_at__isnull=False,
+    ).order_by('-callback_requested_at', '-id')
+    return Response({'results': [{
+        'id': user.id,
+        'name': user.name,
+        'mobile': user.mobile,
+        'email': user.email,
+        'branch': user.branch,
+        'qualification': user.qualification,
+        'area_of_interest': user.area_of_interest,
+        'location': user.location,
+        'requested_at': user.callback_requested_at,
+    } for user in candidates]})
+
+
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def practice_quizzes(request):
@@ -7210,7 +7281,7 @@ def practice_result(request):
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def practice_progress(request):
-    from .models import SkillsetProgress
+    from .models import QuizQuestion, SkillsetProgress
     from .skillset_stream import public_limit_state
 
     student, public_user, _ = _practice_learner(request)
@@ -7218,10 +7289,38 @@ def practice_progress(request):
         return Response({'error': 'Sign in to practice your skillset.'}, status=403)
     learner_key = f'public:{public_user.pk}' if public_user else f'student:{student.pk}'
     progress = SkillsetProgress.objects.filter(learner_key=learner_key).first()
+    recent_answers = []
+    if progress:
+        recent_answers = [{
+            'question_text': answer.question_text,
+            'selected_answer': answer.primary_selected,
+            'selected_text': getattr(answer, f'option_{answer.primary_selected.lower()}'),
+            'correct_answer': answer.correct_answer,
+            'correct_text': getattr(answer, f'option_{answer.correct_answer.lower()}'),
+            'explanation': answer.explanation,
+            'is_correct': answer.primary_selected == answer.correct_answer,
+            'retry_correct': answer.retry_selected == answer.correct_answer,
+        } for answer in progress.answer_records.exclude(primary_selected='').order_by('-id')[:5]]
+    answered_count = (progress.correct_count + progress.wrong_count) if progress else 0
+    published_count = QuizQuestion.objects.filter(
+        quiz__quiz_scope='admin_global', quiz__is_published=True,
+        quiz__external_source_key__isnull=True,
+    ).count()
+    recent_attempt = None
+    if answered_count:
+        recent_attempt = {
+            'answered_count': min(progress.public_window_answer_count or answered_count, answered_count),
+            'date': progress.public_window_started_at or progress.updated_at,
+        }
     return Response({
         'started': bool(progress and (progress.current_question_id or progress.correct_count or progress.wrong_count)),
         'correct_count': progress.correct_count if progress else 0,
         'wrong_count': progress.wrong_count if progress else 0,
+        'answered_count': answered_count,
+        'overall_progress_percentage': min(100, round(100 * answered_count / published_count, 1)) if published_count else 0,
+        'accuracy': round(100 * progress.correct_count / answered_count) if answered_count else 0,
+        'recent_answers': recent_answers,
+        'recent_attempt': recent_attempt,
         'completed': bool(progress and progress.phase == 'completed'),
         **public_limit_state(progress),
     })
@@ -8462,6 +8561,11 @@ def staff_reply_doubt(request, progress_id):
                 message=f"Your doubt has been answered: {reply_text}\n\nPlease review and click 'Mark as Completed'.",
                 requires_action=True,
                 is_read=False
+            )
+            queue_student_push(
+                [progress.student.user_id], 'Doubt resolved',
+                f'Your trainer answered your doubt for Session {progress.session.session_number}. Review the reply in Student Desk.',
+                '/studentdesk',
             )
             print(f"? Notification sent to student: {notification.id}")
 
@@ -10049,6 +10153,12 @@ def counselor_reassign_student(request, request_id):
             )
 
         student.refresh_from_db()
+        if student.user_id:
+            queue_student_push(
+                [student.user_id], 'Batch reassigned',
+                f'You have been reassigned to {target_batch.batch_code or target_batch.batch_number}. Open your dashboard for details.',
+                '/home',
+            )
 
         return Response({
             'success': True,
@@ -12303,8 +12413,14 @@ def update_support_status(request, pk):
             return Response({'success': True, 'status': obj.status})
         elif support_type == 'student':
             obj = StudentSupportRequest.objects.get(id=pk)
+            previous_status = obj.status
             obj.status = new_status
             obj.save()
+            if previous_status != 'resolved' and obj.status == 'resolved':
+                queue_student_push(
+                    [obj.student_id], 'Support request resolved',
+                    'Your support request has been resolved. Open Support to review it.', '/support',
+                )
             return Response({'success': True, 'status': obj.status})
         elif support_type == 'counselor':
             obj = CounselorSupportRequest.objects.get(id=pk)
@@ -12463,8 +12579,14 @@ class AdminStudentSupportListView(APIView):
     def patch(self, request, id):
         try:
             req = StudentSupportRequest.objects.get(id=id)
+            previous_status = req.status
             req.status = request.data.get('status', req.status)
             req.save()
+            if previous_status != 'resolved' and req.status == 'resolved':
+                queue_student_push(
+                    [req.student_id], 'Support request resolved',
+                    'Your support request has been resolved. Open Support to review it.', '/support',
+                )
             return Response({'success': True, 'status': req.status})
         except StudentSupportRequest.DoesNotExist:
             return Response({'error': 'Not found'}, status=404)
@@ -13185,7 +13307,7 @@ def _complete_parallel_course_session(source_session, employee, actor_user):
         pending_notification_keys = set()
         for user_id, target in notifications:
             title = f'Session {target.session_number} Completed'
-            message = f"Session {target.session_number}: '{target.title}' has been completed by your trainer. Please confirm or raise a doubt."
+            message = f"Session {target.session_number}: '{target.title}' has been completed by your trainer. Open Student Desk and mark it as complete."
             notification_key = (user_id, message)
             if notification_key not in existing_notifications and notification_key not in pending_notification_keys:
                 notification_rows.append(SessionNotification(
@@ -14157,32 +14279,31 @@ def test_results(request):
         Q(previous_trainer=employee) | Q(reassigned_trainer=employee)
     ).values('student_id')
     results = TestResult.objects.select_related(
-        'student', 'test', 'student__assigned_batch', 'test__created_by'
+        'student', 'test', 'student__assigned_batch', 'test__created_by', 'assignment__batch'
     ).filter(
         Q(student__assigned_staff=employee) | Q(test__created_by=employee) |
         Q(assignment__batch_id__in=staff_batch_ids, student__id__in=reassigned_student_ids)
     ).order_by('-submitted_at')
 
     if batch_id:
-        batch_test_ids = AssignedTest.objects.filter(batch_id=batch_id).values_list('test_id', flat=True)
         results = results.filter(
-            Q(student__assigned_batch_id=batch_id) |
-            Q(student__batch_enrollments__batch_id=batch_id, student__batch_enrollments__is_active=True) |
-            Q(test_id__in=batch_test_ids)
+            Q(assignment__batch_id=batch_id) |
+            Q(assignment__isnull=True, student__assigned_batch_id=batch_id)
         )
 
     results = results.distinct()
 
     data = []
     for r in results:
+        result_batch = r.assignment.batch if r.assignment_id else r.student.assigned_batch
         submission_file_url = request.build_absolute_uri(r.submission_file.url) if r.submission_file else None
         question_paper_url = request.build_absolute_uri(r.test.question_paper.url) if r.test.question_paper else None
         data.append({
             'id': r.id,
             'student_name': f"{r.student.first_name} {r.student.last_name}",
             'student_id': r.student.student_id,
-            'batch_number': r.student.assigned_batch.batch_number if r.student.assigned_batch else '—',
-            'batch_id': r.student.assigned_batch.id if r.student.assigned_batch else None,
+            'batch_number': result_batch.batch_number if result_batch else '—',
+            'batch_id': result_batch.id if result_batch else None,
             'test_title': r.test.title,
             'test_id': r.test.id,
             'test_type': r.test.test_type,
@@ -15383,9 +15504,19 @@ def publish_completion_certificate(request, student_id):
     if completed_student.incompletion_reports.filter(replied_at__isnull=True).exists():
         return Response({'error': 'The assigned counselor must reply to all open incompletion reports before issuing the certificate.'}, status=400)
 
-    if not completed_student.certificate_generated_at:
+    newly_generated = not completed_student.certificate_generated_at
+    if newly_generated:
         completed_student.certificate_generated_at = timezone.now()
         completed_student.save(update_fields=['certificate_generated_at'])
+        student_match = Q(student_id=completed_student.student_id) | Q(student_id=completed_student.original_student_id)
+        if completed_student.original_student_id.isdigit():
+            student_match |= Q(id=int(completed_student.original_student_id))
+        recipients = Students.objects.filter(student_match).exclude(user__isnull=True).values_list('user_id', flat=True)
+        queue_student_push(
+            recipients, 'Your certificate is ready',
+            'Congratulations! Your course completion certificate is ready to view.',
+            '/course-documents', {'mode': 'certificates'},
+        )
 
     return Response({
         'success': True,

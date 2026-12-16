@@ -11,12 +11,14 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
+  useColorScheme,
   View,
 } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import { Ionicons } from "@expo/vector-icons";
 import api from "@/services/api";
-import { ENROLLMENT_FORM_URL, PRACTICE_LOCK_MESSAGE, practiceIsLocked, practiceTimeLeft } from "@/services/practiceLimit";
+import { showJoinIIEPrompt } from "@/services/joinIIE";
+import { PRACTICE_LOCK_MESSAGE, practiceIsLocked, practiceTimeLeft } from "@/services/practiceLimit";
 
 type QuizQuestion = {
   id: number;
@@ -88,6 +90,20 @@ type StreamReview = {
 type StreamResult = { results: StreamReview[]; next_page: number | null };
 
 function PracticeStreamScreen() {
+  const isDark = useColorScheme() === "dark";
+  const colors = isDark ? {
+    page: "#111713", surface: "#1D2921", option: "#28342B", review: "#202329",
+    text: "#FFFFFF", muted: "#D3D8DF", accent: "#BDE7A7", link: "#D7C5FF", border: "#6A805F",
+    good: "#A8F5BF", goodBg: "#1F4631", goodBorder: "#428F61",
+    bad: "#FFC1BF", badBg: "#482B30", badBorder: "#A05258",
+    warning: "#F5DBA5", warningBg: "#302920", warningText: "#E7DDCE",
+  } : {
+    page: "#F5F7F4", surface: "#FFFFFF", option: "#FFFFFF", review: "#FFFFFF",
+    text: "#172A21", muted: "#526458", accent: "#206343", link: "#5631A5", border: "#CBD9CD",
+    good: "#17633F", goodBg: "#E6F5EB", goodBorder: "#95CBA8",
+    bad: "#A5373C", badBg: "#FDECEE", badBorder: "#E1A4A8",
+    warning: "#704C1B", warningBg: "#FFF5E3", warningText: "#604F37",
+  };
   const [state, setState] = useState<StreamState | null>(null);
   const [result, setResult] = useState<StreamResult | null>(null);
   const [busy, setBusy] = useState(true);
@@ -141,36 +157,36 @@ function PracticeStreamScreen() {
   const questionNumber = state?.phase === "retry"
     ? (state.retry_correct_count || 0) + (state.retry_wrong_count || 0) + (selected ? 0 : 1)
     : (state?.correct_count || 0) + (state?.wrong_count || 0) + (selected ? 0 : 1);
-  return <ScrollView style={{ flex: 1, backgroundColor: "#111713" }} contentContainerStyle={{ padding: 20, gap: 18, paddingBottom: 48 }}>
-    <TouchableOpacity onPress={() => router.back()}><Text style={{ color: "#D7C5FF", fontSize: 16 }}>Back to Skillset</Text></TouchableOpacity>
-    <Text style={{ color: "#FFFFFF", fontSize: 25, fontWeight: "700" }}>{state?.phase === "completed" ? "Challenge Result" : state?.phase === "retry" ? "Second Chance" : "Practice Your Skillset"}</Text>
-    {state && <View style={{ flexDirection: "row", gap: 12 }}><View style={{ flex: 1, padding: 13, backgroundColor: "#1F4631", borderRadius: 6, borderWidth: 1, borderColor: "#428F61" }}><Text style={{ color: "#A8F5BF", fontWeight: "800" }}>{state.correct_count} Correct</Text></View><View style={{ flex: 1, padding: 13, backgroundColor: "#482B30", borderRadius: 6, borderWidth: 1, borderColor: "#A05258" }}><Text style={{ color: "#FFC1BF", fontWeight: "800" }}>{state.wrong_count} Wrong</Text></View></View>}
-    {locked && state?.unlock_at && <View style={{ padding: 16, borderRadius: 6, borderWidth: 1, borderColor: "#BA965D", backgroundColor: "#302920", gap: 8 }}><Text style={{ color: "#F5DBA5", fontWeight: "800" }}>Practice paused · {practiceTimeLeft(state.unlock_at, now)} remaining</Text><Text style={{ color: "#E7DDCE" }}>{PRACTICE_LOCK_MESSAGE}</Text><TouchableOpacity onPress={() => Alert.alert("Join IIE", "Complete enrollment for unlimited skillset practice. Our counsellor can help you get started.", [{ text: "Cancel", style: "cancel" }, { text: "Register", onPress: () => Linking.openURL(ENROLLMENT_FORM_URL) }])} style={{ alignSelf: "flex-start", paddingVertical: 9, paddingHorizontal: 14, borderRadius: 5, backgroundColor: "#80664A" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Join IIE</Text></TouchableOpacity></View>}
-    {busy && !state && <ActivityIndicator color="#B28DFF" />}
-    {!!error && <Text style={{ color: "#FF9A91" }}>{error}</Text>}
+  return <ScrollView style={{ flex: 1, backgroundColor: colors.page }} contentContainerStyle={{ padding: 20, gap: 18, paddingBottom: 48 }}>
+    <TouchableOpacity onPress={() => router.back()}><Text style={{ color: colors.link, fontSize: 16 }}>Back to Skillset</Text></TouchableOpacity>
+    <Text style={{ color: colors.text, fontSize: 25, fontWeight: "700" }}>{state?.phase === "completed" ? "Challenge Result" : state?.phase === "retry" ? "Second Chance" : "Practice Your Skillset"}</Text>
+    {state && <View style={{ flexDirection: "row", gap: 12 }}><View style={{ flex: 1, padding: 13, backgroundColor: colors.goodBg, borderRadius: 6, borderWidth: 1, borderColor: colors.goodBorder }}><Text style={{ color: colors.good, fontWeight: "800" }}>{state.correct_count} Correct</Text></View><View style={{ flex: 1, padding: 13, backgroundColor: colors.badBg, borderRadius: 6, borderWidth: 1, borderColor: colors.badBorder }}><Text style={{ color: colors.bad, fontWeight: "800" }}>{state.wrong_count} Wrong</Text></View></View>}
+    {locked && state?.unlock_at && <View style={{ padding: 16, borderRadius: 6, borderWidth: 1, borderColor: "#BA965D", backgroundColor: colors.warningBg, gap: 8 }}><Text style={{ color: colors.warning, fontWeight: "800" }}>Practice paused · {practiceTimeLeft(state.unlock_at, now)} remaining</Text><Text style={{ color: colors.warningText }}>{PRACTICE_LOCK_MESSAGE}</Text><TouchableOpacity onPress={() => showJoinIIEPrompt()} style={{ alignSelf: "flex-start", paddingVertical: 9, paddingHorizontal: 14, borderRadius: 5, backgroundColor: "#80664A" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Join IIE</Text></TouchableOpacity></View>}
+    {busy && !state && <ActivityIndicator color={colors.link} />}
+    {!!error && <Text style={{ color: colors.bad }}>{error}</Text>}
     {state?.phase === "completed" && <View style={{ gap: 14 }}>
-      <Text style={{ color: "#7EE0A1", fontSize: 30, fontWeight: "700" }}>{state.final_percentage}%</Text>
-      <Text style={{ color: "#D3D8DF" }}>First round: {state.percentage}%{state.retry_correct_count ? ` · ${state.retry_correct_count} corrected on second chance` : ""}</Text>
+      <Text style={{ color: colors.good, fontSize: 30, fontWeight: "700" }}>{state.final_percentage}%</Text>
+      <Text style={{ color: colors.muted }}>First round: {state.percentage}%{state.retry_correct_count ? ` · ${state.retry_correct_count} corrected on second chance` : ""}</Text>
       {state.has_retry && <TouchableOpacity disabled={busy} onPress={() => advance("retry")} style={{ padding: 15, borderRadius: 8, backgroundColor: "#6533D7", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Retry Wrong Answers</Text></TouchableOpacity>}
-      {resultLoading && !result && <ActivityIndicator color="#B28DFF" />}
-      {result?.results.map((item, index) => <View key={`${item.question_text}-${index}`} style={{ padding: 16, borderRadius: 8, borderLeftWidth: 3, borderLeftColor: item.is_correct ? "#39B97A" : "#EC6666", backgroundColor: "#202329", gap: 6 }}>
-        <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Question {index + 1}: {item.question_text}</Text>
-        <Text style={{ color: item.is_correct ? "#7EE0A1" : "#FF9A91" }}>First answer: {item.selected_answer ? `${item.selected_answer}. ${item[`option_${item.selected_answer.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}` : "Earlier answer not recorded"}</Text>
-        {!!item.retry_selected && <Text style={{ color: item.retry_selected === item.correct_answer ? "#7EE0A1" : "#FF9A91" }}>Second chance: {item.retry_selected}. {item[`option_${item.retry_selected.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}</Text>}
-        <Text style={{ color: "#7EE0A1" }}>Correct answer: {item.correct_answer}. {item[`option_${item.correct_answer.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}</Text>
-        {!!item.explanation && <Text style={{ color: "#D3D8DF" }}>Explanation: {item.explanation}</Text>}
+      {resultLoading && !result && <ActivityIndicator color={colors.link} />}
+      {result?.results.map((item, index) => <View key={`${item.question_text}-${index}`} style={{ padding: 16, borderRadius: 8, borderLeftWidth: 3, borderLeftColor: item.is_correct ? colors.goodBorder : colors.badBorder, borderTopWidth: 1, borderRightWidth: 1, borderBottomWidth: 1, borderColor: colors.border, backgroundColor: colors.review, gap: 6 }}>
+        <Text style={{ color: colors.text, fontWeight: "700" }}>Question {index + 1}: {item.question_text}</Text>
+        <Text style={{ color: item.is_correct ? colors.good : colors.bad }}>First answer: {item.selected_answer ? `${item.selected_answer}. ${item[`option_${item.selected_answer.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}` : "Earlier answer not recorded"}</Text>
+        {!!item.retry_selected && <Text style={{ color: item.retry_selected === item.correct_answer ? colors.good : colors.bad }}>Second chance: {item.retry_selected}. {item[`option_${item.retry_selected.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}</Text>}
+        <Text style={{ color: colors.good }}>Correct answer: {item.correct_answer}. {item[`option_${item.correct_answer.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}</Text>
+        {!!item.explanation && <Text style={{ color: colors.muted }}>Explanation: {item.explanation}</Text>}
       </View>)}
-      {result?.next_page && <TouchableOpacity disabled={resultLoading} onPress={() => loadResult(result.next_page!)} style={{ padding: 14, borderRadius: 8, borderWidth: 1, borderColor: "#6B7280", alignItems: "center" }}><Text style={{ color: "#FFFFFF" }}>{resultLoading ? "Loading..." : "Load more results"}</Text></TouchableOpacity>}
+      {result?.next_page && <TouchableOpacity disabled={resultLoading} onPress={() => loadResult(result.next_page!)} style={{ padding: 14, borderRadius: 8, borderWidth: 1, borderColor: colors.border, alignItems: "center" }}><Text style={{ color: colors.text }}>{resultLoading ? "Loading..." : "Load more results"}</Text></TouchableOpacity>}
     </View>}
-    {question && <View style={{ gap: 14, padding: 18, borderRadius: 7, borderWidth: 1, borderColor: "#6A805F", backgroundColor: "#1D2921" }}>
-      <Text style={{ color: "#BDE7A7", fontSize: 14, fontWeight: "800", textTransform: "uppercase" }}>{state?.phase === "retry" ? "Second chance" : "Challenge"}  ·  Question {questionNumber}</Text>
-      <Text style={{ color: "#FFFFFF", fontSize: 20, fontWeight: "700", lineHeight: 29, marginBottom: 6 }}>{question.question_text}</Text>
+    {question && <View style={{ gap: 14, padding: 18, borderRadius: 7, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
+      <Text style={{ color: colors.accent, fontSize: 14, fontWeight: "800", textTransform: "uppercase" }}>{state?.phase === "retry" ? "Second chance" : "Challenge"}  ·  Question {questionNumber}</Text>
+      <Text style={{ color: colors.text, fontSize: 20, fontWeight: "700", lineHeight: 29, marginBottom: 6 }}>{question.question_text}</Text>
       {(["A", "B", "C", "D"] as const).filter(key => question[`option_${key.toLowerCase()}` as keyof QuizQuestion]).map(key => {
         const correct = selected && key === question.correct_answer;
         const wrong = selected === key && key !== question.correct_answer;
-        return <TouchableOpacity key={key} disabled={busy || !!selected} onPress={() => advance("answer", key)} style={{ padding: 15, borderRadius: 6, borderWidth: correct || wrong ? 2 : 1, borderColor: correct ? "#69E9A0" : wrong ? "#FF8E88" : "#546457", backgroundColor: correct ? "#18583C" : wrong ? "#713438" : "#28342B", flexDirection: "row", alignItems: "center", gap: 12 }}><View style={{ width: 30, height: 30, borderRadius: 4, borderWidth: 1, borderColor: "#A7C6A7", alignItems: "center", justifyContent: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "800" }}>{key}</Text></View><Text style={{ color: "#FFFFFF", fontSize: 16, flex: 1 }}>{question[`option_${key.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}</Text>{!!correct && <Ionicons name="checkmark-circle" size={23} color="#A8F5BF" />}{!!wrong && <Ionicons name="close-circle" size={23} color="#FFC1BF" />}</TouchableOpacity>;
+        return <TouchableOpacity key={key} disabled={busy || !!selected} onPress={() => advance("answer", key)} style={{ padding: 15, borderRadius: 6, borderWidth: correct || wrong ? 2 : 1, borderColor: correct ? colors.goodBorder : wrong ? colors.badBorder : colors.border, backgroundColor: correct ? colors.goodBg : wrong ? colors.badBg : colors.option, flexDirection: "row", alignItems: "center", gap: 12 }}><View style={{ width: 30, height: 30, borderRadius: 4, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center" }}><Text style={{ color: colors.text, fontWeight: "800" }}>{key}</Text></View><Text style={{ color: colors.text, fontSize: 16, flex: 1 }}>{question[`option_${key.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}</Text>{!!correct && <Ionicons name="checkmark-circle" size={23} color={colors.good} />}{!!wrong && <Ionicons name="close-circle" size={23} color={colors.bad} />}</TouchableOpacity>;
       })}
-      {!!selected && <View style={{ padding: 16, borderRadius: 6, borderWidth: 1, borderColor: selected === question.correct_answer ? "#69E9A0" : "#FF8E88", backgroundColor: selected === question.correct_answer ? "#1D4933" : "#583033" }}><Text style={{ color: selected === question.correct_answer ? "#A8F5BF" : "#FFC1BF", fontWeight: "800", fontSize: 17 }}>{selected === question.correct_answer ? "Correct answer!" : `Not quite. The answer is ${question.correct_answer}.`}</Text>{!!question.explanation && <Text style={{ color: "#F0F0F0", marginTop: 8, lineHeight: 21 }}>{question.explanation}</Text>}</View>}
+      {!!selected && <View style={{ padding: 16, borderRadius: 6, borderWidth: 1, borderColor: selected === question.correct_answer ? colors.goodBorder : colors.badBorder, backgroundColor: selected === question.correct_answer ? colors.goodBg : colors.badBg }}><Text style={{ color: selected === question.correct_answer ? colors.good : colors.bad, fontWeight: "800", fontSize: 17 }}>{selected === question.correct_answer ? "Correct answer!" : `Not quite. The answer is ${question.correct_answer}.`}</Text>{!!question.explanation && <Text style={{ color: colors.text, marginTop: 8, lineHeight: 21 }}>{question.explanation}</Text>}</View>}
     </View>}
     {state?.can_end && <TouchableOpacity disabled={busy} onPress={() => advance("end")} style={{ padding: 15, borderRadius: 8, backgroundColor: "#18815A", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>End Challenge</Text></TouchableOpacity>}
     {state?.can_finish_retry && <TouchableOpacity disabled={busy} onPress={() => advance("finish_retry")} style={{ padding: 15, borderRadius: 8, backgroundColor: "#18815A", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Finish Second Chance</Text></TouchableOpacity>}

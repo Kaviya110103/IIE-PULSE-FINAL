@@ -16,7 +16,7 @@ export default function AppLayout({ role }) {
     employee: user?.designation || 'Employee',
     student: 'Student',
     counselor: 'Counselor',
-    public: 'Public Learner'
+    public: 'User'
   }
   const notificationPath = {
     admin: '/admin/notifications',

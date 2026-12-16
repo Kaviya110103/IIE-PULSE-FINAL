@@ -11,6 +11,7 @@ import {
   submitReferral,
 } from "@/services/api";
 import api, { API_BASE_URL } from "@/services/api";
+import { showJoinIIEPrompt } from "@/services/joinIIE";
 import axios from "axios";
 import { unregisterPublicPushNotifications, unregisterStudentPushNotifications } from "@/services/pushNotifications";
 import { PRACTICE_LOCK_MESSAGE, practiceIsLocked, practiceTimeLeft } from "@/services/practiceLimit";
@@ -217,6 +218,7 @@ const prideSlides: Array<{
   softColor: string;
   showJoin?: boolean;
   showHeroImage?: boolean;
+  showSocial?: boolean;
 }> = [
   {
     kicker: "IIE Pulse",
@@ -231,21 +233,21 @@ const prideSlides: Array<{
   },
   {
     kicker: "IIE Prouds",
+    title: "Our Social Links",
+    subtitle: "Stay connected with IIE",
+    icon: "share-social-outline",
+    color: "#16A34A",
+    softColor: "#DCFCE7",
+    showSocial: true,
+  },
+  {
+    kicker: "IIE Prouds",
     title: "ISO Certified",
     subtitle: "Quality You Can Trust",
     detail: "ISO 9001:2015 Certified",
     icon: "ribbon-outline",
     color: "#0EA5E9",
     softColor: "#E0F2FE",
-  },
-  {
-    kicker: "IIE Prouds",
-    title: "Career Help",
-    subtitle: "Skills to Jobs",
-    detail: "Train • Guide • Place",
-    icon: "briefcase-outline",
-    color: "#16A34A",
-    softColor: "#DCFCE7",
   },
   {
     kicker: "IIE Prouds",
@@ -648,7 +650,7 @@ export default function WelcomeScreen() {
               <View>
                 <ThemedText style={styles.drawerTitle}>IIE Pulse</ThemedText>
                 <ThemedText style={styles.drawerSubtitle}>
-                  {isPrivateUser ? "Student access" : "Public access"}
+                  {isPrivateUser ? "Student access" : "Learning access"}
                 </ThemedText>
               </View>
             </View>
@@ -874,7 +876,6 @@ function HomeContent({
   const [showAllCourses, setShowAllCourses] = useState(false);
   const courseReveal = useRef(new Animated.Value(0)).current;
   const heroSlideAnim = useRef(new Animated.Value(1)).current;
-  const socialPulse = useRef(new Animated.Value(0)).current;
   const certificateEntrance = useRef(new Animated.Value(0)).current;
   const [heroSlideIndex, setHeroSlideIndex] = useState(0);
   useEffect(() => {
@@ -884,21 +885,13 @@ function HomeContent({
   }, [issuedCertificate?.id]);
   const visibleCourses = showAllCourses ? courseItems : courseItems.slice(0, 4);
   const activeHeroSlide = prideSlides[heroSlideIndex] || prideSlides[0];
-  useEffect(() => {
-    const animation = Animated.loop(Animated.sequence([
-      Animated.timing(socialPulse, { toValue: 1, duration: 1100, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
-      Animated.timing(socialPulse, { toValue: 0, duration: 1100, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
-    ]));
-    animation.start();
-    return () => animation.stop();
-  }, [socialPulse]);
   const heroSlideMotion = {
     opacity: heroSlideAnim,
     transform: [
       {
-        translateX: heroSlideAnim.interpolate({
+        scale: heroSlideAnim.interpolate({
           inputRange: [0, 1],
-          outputRange: [18, 0],
+          outputRange: [0.97, 1],
         }),
       },
     ],
@@ -928,25 +921,27 @@ function HomeContent({
 
   useEffect(() => {
     const timer = setInterval(() => {
-      Animated.timing(heroSlideAnim, {
-        toValue: 0,
-        duration: 180,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }).start(() => {
-        setHeroSlideIndex((current) => (current + 1) % prideSlides.length);
-        heroSlideAnim.setValue(0);
-        Animated.timing(heroSlideAnim, {
-          toValue: 1,
-          duration: 220,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }).start();
-      });
-    }, 2000);
+      heroSlideAnim.stopAnimation();
+      heroSlideAnim.setValue(0);
+      setHeroSlideIndex((current) => (current + 1) % prideSlides.length);
+    }, 5000);
 
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      heroSlideAnim.stopAnimation();
+    };
   }, [heroSlideAnim]);
+
+  useEffect(() => {
+    const entrance = Animated.timing(heroSlideAnim, {
+      toValue: 1,
+      duration: 480,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    });
+    entrance.start();
+    return () => entrance.stop();
+  }, [heroSlideAnim, heroSlideIndex]);
 
   return (
     <>
@@ -978,6 +973,25 @@ function HomeContent({
       ) : (
       <View style={[styles.hero, isDarkTheme && styles.heroDark]}>
         <Animated.View style={[styles.heroSlide, heroSlideMotion]}>
+        {activeHeroSlide.showSocial ? (
+          <View style={styles.heroSocialSlide}>
+            <ThemedText style={styles.heroSocialTitle}>Our Social Links</ThemedText>
+            <ThemedText style={styles.heroSocialSubtitle}>Stay connected with IIE</ThemedText>
+            <View style={styles.heroSocialGrid}>
+              {([
+                { name: "logo-facebook", label: "Facebook", url: facebookUrl, color: "#77AAFF" },
+                { name: "logo-instagram", label: "Instagram", url: instagramUrl, color: "#EA4D9B" },
+                { name: "logo-youtube", label: "YouTube", url: youtubeUrl, color: "#FF7B73" },
+                { name: "globe-outline", label: "Website", url: websiteUrl, color: "#62CDB8" },
+              ] as const).map(link => (
+                <Pressable key={link.label} accessibilityRole="link" accessibilityLabel={`Visit IIE on ${link.label}`} onPress={() => openExternalLink(link.url)} style={styles.heroSocialLink}>
+                  <Ionicons name={link.name} size={27} color={link.color} />
+                  <ThemedText style={styles.heroSocialLabel}>{link.label}</ThemedText>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+        ) : (<>
         <View style={[styles.heroCopy, !activeHeroSlide.showJoin && styles.heroCopyProud]}>
           <View style={[styles.heroKickerPill, { backgroundColor: activeHeroSlide.softColor }]}>
             <Ionicons name={activeHeroSlide.icon} size={13} color={activeHeroSlide.color} />
@@ -1049,16 +1063,7 @@ function HomeContent({
           )}
         </View>
 
-        <Animated.View style={[styles.proudSocialLinks, { opacity: socialPulse.interpolate({ inputRange: [0, 1], outputRange: [0.78, 1] }), transform: [{ scale: socialPulse.interpolate({ inputRange: [0, 1], outputRange: [0.97, 1.03] }) }] }]}>
-          {([
-            { name: "logo-instagram", label: "Instagram", url: instagramUrl, color: "#EA4D9B" },
-            { name: "globe-outline", label: "Website", url: websiteUrl, color: "#62CDB8" },
-            { name: "logo-facebook", label: "Facebook", url: facebookUrl, color: "#77AAFF" },
-            { name: "logo-youtube", label: "YouTube", url: youtubeUrl, color: "#FF7B73" },
-          ] as const).map(link => <Pressable key={link.label} accessibilityRole="link" accessibilityLabel={`Visit IIE on ${link.label}`} onPress={() => openExternalLink(link.url)} style={styles.proudSocialButton}>
-            <Ionicons name={link.name} size={18} color={link.color} />
-          </Pressable>)}
-        </Animated.View>
+        </>)}
 
         </Animated.View>
       </View>
@@ -2360,7 +2365,7 @@ function PracticeModule() {
                   <ThemedText style={{ color: "#15803D", fontWeight: "700" }}>{progress.correct_count} Correct</ThemedText>
                   <ThemedText style={{ color: "#B94444", fontWeight: "700" }}>{progress.wrong_count} Wrong</ThemedText>
                 </View>}
-                {locked && progress?.unlock_at && <View style={{ padding: 14, borderRadius: 6, borderWidth: 1, borderColor: "#B38B59", backgroundColor: "#F8F1E6", marginBottom: 12, gap: 6 }}><ThemedText style={{ color: "#76512E", fontWeight: "800" }}>Practice paused · {practiceTimeLeft(progress.unlock_at, now)} remaining</ThemedText><ThemedText style={{ color: "#604E3D" }}>{PRACTICE_LOCK_MESSAGE}</ThemedText><Pressable onPress={() => Alert.alert("Join IIE", "Complete enrollment for unlimited skillset practice. Our counsellor can help you get started.", [{ text: "Cancel", style: "cancel" }, { text: "Register", onPress: () => openExternalLink(googleFormUrl) }])} style={{ alignSelf: "flex-start", paddingVertical: 8, paddingHorizontal: 12, borderRadius: 5, backgroundColor: "#76512E" }}><ThemedText style={{ color: "#FFFFFF", fontWeight: "700" }}>Join IIE</ThemedText></Pressable></View>}
+                {locked && progress?.unlock_at && <View style={{ padding: 14, borderRadius: 6, borderWidth: 1, borderColor: "#B38B59", backgroundColor: "#F8F1E6", marginBottom: 12, gap: 6 }}><ThemedText style={{ color: "#76512E", fontWeight: "800" }}>Practice paused · {practiceTimeLeft(progress.unlock_at, now)} remaining</ThemedText><ThemedText style={{ color: "#604E3D" }}>{PRACTICE_LOCK_MESSAGE}</ThemedText><Pressable onPress={() => showJoinIIEPrompt()} style={{ alignSelf: "flex-start", paddingVertical: 8, paddingHorizontal: 12, borderRadius: 5, backgroundColor: "#76512E" }}><ThemedText style={{ color: "#FFFFFF", fontWeight: "700" }}>Join IIE</ThemedText></Pressable></View>}
                 <Pressable
                   style={[
                     styles.practiceStartButton,
@@ -3185,6 +3190,12 @@ const styles = StyleSheet.create({
     width: "100%",
     position: "relative",
   },
+  heroSocialSlide: { flex: 1, justifyContent: "center", gap: 8 },
+  heroSocialTitle: { color: "#FFFFFF", fontSize: 25, fontWeight: "900" },
+  heroSocialSubtitle: { color: "#D8CDE9", fontSize: 13, marginBottom: 4 },
+  heroSocialGrid: { flexDirection: "row", flexWrap: "wrap", gap: 9 },
+  heroSocialLink: { width: "48%", height: 69, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderWidth: 1, borderColor: "#635279", borderRadius: 8, backgroundColor: "#302243" },
+  heroSocialLabel: { color: "#FFFFFF", fontSize: 14, fontWeight: "800" },
   heroCopy: {
     width: "60%",
     minHeight: 190,
@@ -3305,27 +3316,6 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
     fontSize: 13,
     fontWeight: "900",
-  },
-  proudSocialLinks: {
-    position: "absolute",
-    right: 12,
-    bottom: 10,
-    flexDirection: "row",
-    gap: 7,
-    padding: 5,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.3)",
-    backgroundColor: "rgba(20,17,35,0.88)",
-    zIndex: 3,
-  },
-  proudSocialButton: {
-    width: 30,
-    height: 30,
-    borderRadius: 6,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "rgba(255,255,255,0.12)",
   },
   heroArt: {
     position: "absolute",
