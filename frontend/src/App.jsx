@@ -18,13 +18,13 @@ function AdminQuizManagement() {
   const [refreshKey, setRefreshKey] = useState(0)
   const tab = new URLSearchParams(location.search).get('tab') || 'manage'
   const tabs = [
-    { key: 'upload', label: 'Upload Quiz' },
-    { key: 'manage', label: 'Manage Quizzes' },
-    { key: 'results', label: 'Quiz Results' },
+    { key: 'upload', label: 'Upload Skillset' },
+    { key: 'manage', label: 'Manage Skillset' },
+    { key: 'results', label: 'Skillset Results' },
   ]
   return <div>
     <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, margin: '18px 24px 0' }}>
-      <div role="tablist" aria-label="Quiz Management" style={{ display: 'inline-flex', gap: 4, padding: 4, border: '1px solid #3a3a35', borderRadius: 8 }}>
+      <div role="tablist" aria-label="Skillset" style={{ display: 'inline-flex', gap: 4, padding: 4, border: '1px solid #3a3a35', borderRadius: 8 }}>
         {tabs.map(item => <button key={item.key} type="button" role="tab" aria-selected={tab === item.key} onClick={() => navigate(`/admin/quiz?tab=${item.key}`)} style={{ border: 0, borderRadius: 5, padding: '9px 16px', cursor: 'pointer', fontWeight: 700, background: tab === item.key ? '#718775' : 'transparent', color: tab === item.key ? '#fff' : 'inherit' }}>{item.label}</button>)}
       </div>
       <button type="button" title="Refresh current tab" aria-label="Refresh current tab" onClick={() => setRefreshKey(key => key + 1)} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 40, height: 40, border: '1px solid #3a3a35', borderRadius: 6, background: 'transparent', color: 'inherit', cursor: 'pointer' }}><RefreshCw size={17} aria-hidden="true" /></button>
@@ -62,6 +62,7 @@ import {
 } from './pages/employee/EmployeePages'
 import DailyActivity from './pages/DailyActivity'
 import EmployeeProfile from './pages/employee/EmployeeProfile'
+import InterestedStudents from './pages/counselor/InterestedStudents'
 
 // ── Counselor ──────────────────────────────────────────────────────────────
 import {
@@ -343,6 +344,7 @@ function AppRoutes() {
         <Route path="admin-announcements" element={<StaffAnnouncements />} />
         <Route path="awards" element={<AdminAwards />} />
         <Route path="public-users" element={<AdminPublicUsers />} />
+        <Route path="interested-students" element={<InterestedStudents />} />
         <Route path="fees" element={<CounselorFeeManagement />} />
         <Route path="leave" element={<CounselorLeaveApply />} />
         <Route path="leave/apply" element={<CounselorLeaveApply />} />

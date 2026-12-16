@@ -424,6 +424,7 @@ class StudentLoginRatingEvent ( models.Model ) :
 
 class PublicUser(models.Model):
     enrolled_student = models.OneToOneField('Students', null=True, blank=True, on_delete=models.SET_NULL, related_name='public_registration')
+    callback_requested_at = models.DateTimeField(null=True, blank=True)
     legal_accepted_at = models.DateTimeField(null=True, blank=True)
     legal_version = models.CharField(max_length=30, blank=True, default='')
     BRANCH_CHOICES = [

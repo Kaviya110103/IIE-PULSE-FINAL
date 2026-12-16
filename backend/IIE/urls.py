@@ -257,6 +257,8 @@ urlpatterns = [
     path('api/quiz/practice/<int:quiz_id>/submit/', v.submit_practice_quiz, name='submit-practice-quiz'),
     path('api/public-users/register/', v.public_user_register),
     path('api/public-users/login/', v.public_user_login),
+    path('api/public-users/request-callback/', v.public_user_request_callback),
+    path('api/counselor/interested-students/', v.counselor_interested_students),
     path('api/public-users/logout/', v.public_user_logout),
     path('api/admin/public-users/', v.admin_public_users),
     path('api/admin/public-users/<int:pk>/status/', v.admin_public_user_status),

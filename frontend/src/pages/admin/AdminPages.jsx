@@ -4423,7 +4423,7 @@ export function QuizResults() {
   return (
     <div className="admin-root admin-fade">
       <AdminStyles />
-      <AdminPageHeader title="Quiz Results" sub="Skillset attended results" />
+      <AdminPageHeader title="Skillset Results" sub="Skillset attended results" />
       <div className="admin-card">
         <div style={{ padding: '14px 16px 0', borderBottom: `1px solid ${T.border}` }}>
           <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
