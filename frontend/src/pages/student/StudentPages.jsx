@@ -3,7 +3,7 @@ import api from '../../api/client'
 import toast from 'react-hot-toast'
 import { useNavigate } from 'react-router-dom'  // ← ADD THIS
 import heroStudentsImage from '../../assets/hero-students.png'
-import iieLogo from '../../assets/iie-empowering-dreams.png'
+import iieLogo from '../../assets/iie-offer-logo.png'
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf'
 import pdfWorker from 'pdfjs-dist/legacy/build/pdf.worker.min.js?url'
 import * as XLSX from 'xlsx'
@@ -51,21 +51,21 @@ const IIE_PROUD_SLIDES = [
   },
   {
     kicker: 'IIE Prouds',
-    title: 'ISO Certified',
-    subtitle: 'Quality You Can Trust',
-    note: 'ISO 9001:2015 Certified',
-    icon: 'fa-certificate',
-    color: '#0EA5E9',
-    softColor: '#E0F2FE',
-  },
-  {
-    kicker: 'IIE Prouds',
     title: 'Our Social Links',
     subtitle: 'Stay connected with IIE',
     icon: 'fa-share-alt',
     color: '#16A34A',
     softColor: '#DCFCE7',
     showSocial: true,
+  },
+  {
+    kicker: 'IIE Prouds',
+    title: 'ISO Certified',
+    subtitle: 'Quality You Can Trust',
+    note: 'ISO 9001:2015 Certified',
+    icon: 'fa-certificate',
+    color: '#0EA5E9',
+    softColor: '#E0F2FE',
   },
   {
     kicker: 'IIE Prouds',
@@ -358,6 +358,20 @@ export function StudentStyles() {
       .student-proud-social-link { min-width: 0; min-height: 78px; display: flex; align-items: center; justify-content: center; gap: 12px; border: 1px solid rgba(255,255,255,.2); border-radius: 8px; background: rgba(255,255,255,.09); color: #fff; font-size: 18px; font-weight: 800; text-decoration: none; transition: background .2s, transform .2s; }
       .student-proud-social-link:hover, .student-proud-social-link:focus-visible { background: rgba(255,255,255,.18); transform: translateY(-3px); }
       .student-proud-social-link i { font-size: 27px; }
+      .student-proud-offer { grid-template-columns: minmax(0, 1fr) 170px; }
+      .student-proud-offer-copy { min-width: 0; }
+      .student-proud-offer h2 { margin: 12px 0 8px; color: #fff; font-size: 34px; line-height: 1.1; overflow-wrap: anywhere; }
+      .student-proud-offer p { margin: 0; color: #e9e2f7; font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .student-proud-offer-line { display: block; width: 95px; height: 5px; border-radius: 4px; margin-top: 14px; }
+      .student-proud-offer-brand { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 15px; }
+      .student-proud-offer-brand img { display: block; width: 138px; height: 72px; object-fit: contain; padding: 8px; border-radius: 5px; background: #fff; box-sizing: border-box; }
+      .student-proud-offer-brand strong { color: #ddd6fe; font-size: 12px; text-align: center; }
+      .student-proud-offer-logo { display: grid; place-items: center; width: 154px; height: 86px; padding: 8px; border-radius: 5px; background: #fff; box-sizing: border-box; }
+      .student-proud-offer-logo img { width: 100%; height: 100%; padding: 0; background: transparent; }
+      .student-proud-interest { margin-top: 16px; padding: 10px 18px; border: 1px solid #d9f3e8; border-radius: 6px; background: #d9f3e8; color: #123b30; font: inherit; font-weight: 800; cursor: pointer; }
+      .student-proud-interest:disabled { opacity: .78; cursor: default; }
+      @media (max-width: 640px) { .student-proud-offer { grid-template-columns: minmax(0, 1fr) 80px; gap: 10px; padding: 18px; } .student-proud-offer h2 { font-size: 23px; } .student-proud-offer p { font-size: 13px; } .student-proud-offer-brand img { width: 74px; } .student-proud-offer-brand strong { display: none; } }
+      @media (max-width: 640px) { .student-proud-offer-logo { width: 80px; height: 60px; padding: 5px; } .student-proud-offer-brand img { width: 100%; } }
       .student-proud-kicker {
         display: inline-flex;
         align-items: center;
@@ -1476,12 +1490,15 @@ export function StudentSectionHeader({ title, count, actions }) {
   )
 }
 
-export function IIEProudCarousel({ activeIndex }) {
-  const slide = IIE_PROUD_SLIDES[activeIndex] || IIE_PROUD_SLIDES[0]
+export function IIEProudCarousel({ activeIndex, slides = IIE_PROUD_SLIDES, interestedIds = [], interestPending = false, onInterest }) {
+  const slide = slides[activeIndex] || slides[0]
 
   return (
     <div className="student-card student-proud-card">
-      {slide.showSocial ? <div key={slide.title} className="student-proud-slide student-proud-social-slide">
+      {slide.courseOffer ? <div key={slide.id} className="student-proud-slide student-proud-offer">
+        <div className="student-proud-offer-copy"><div className="student-proud-kicker" style={{ backgroundColor: slide.softColor, color: slide.color }}><i className="fas fa-graduation-cap" /> COURSE OFFER</div><h2>{slide.title}</h2><p>{slide.subtitle}</p><span className="student-proud-offer-line" style={{ backgroundColor: slide.color }} /><button className="student-proud-interest" type="button" disabled={interestPending || interestedIds.includes(slide.id)} onClick={() => onInterest?.(slide.id)}>{interestedIds.includes(slide.id) ? 'Interested' : interestPending ? 'Sending...' : "I'm Interested"}</button></div>
+        <div className="student-proud-offer-brand"><div className="student-proud-offer-logo"><img src={iieLogo} alt="IIE" /></div><strong>Learn. Grow. Succeed.</strong></div>
+      </div> : slide.showSocial ? <div key={slide.title} className="student-proud-slide student-proud-social-slide">
         <div className="student-proud-kicker" style={{ backgroundColor: slide.softColor, color: slide.color }}><i className="fas fa-share-alt" /> IIE Prouds</div>
         <h2 className="student-proud-title">Our Social Links</h2>
         <div className="student-proud-social-links">
@@ -1543,6 +1560,9 @@ const STUDENT_JOIN_FORM_URL = 'https://forms.gle/nKXHiEnnZHZeegig7'
 
 export function StudentDashboard() {
   const [data, setData] = useState(null)
+  const [courseOffers, setCourseOffers] = useState([])
+  const [interestedOfferIds, setInterestedOfferIds] = useState([])
+  const [interestPending, setInterestPending] = useState(false)
   const [newCertificate, setNewCertificate] = useState(null)
   const [liveNews, setLiveNews] = useState([])
   const [activeNewsIndex, setActiveNewsIndex] = useState(0)
@@ -1556,6 +1576,36 @@ export function StudentDashboard() {
   useEffect(() => {
     api.get('/dashboard/student/').then(r => setData(r.data)).finally(() => setLoading(false))
   }, [])
+
+  useEffect(() => {
+    let active = true
+    api.get('/course-offers/').then(({ data: response }) => {
+      if (active) setCourseOffers(Array.isArray(response?.results) ? response.results : Array.isArray(response) ? response : [])
+    }).catch(() => {})
+    api.get('/course-offers/interests/').then(({ data: response }) => {
+      if (active) setInterestedOfferIds(response.offer_ids || [])
+    }).catch(() => {})
+    return () => { active = false }
+  }, [])
+
+  const expressOfferInterest = async (offerId) => {
+    if (interestPending || interestedOfferIds.includes(offerId)) return
+    setInterestPending(true)
+    try {
+      await api.post(`/course-offers/${offerId}/interest/`)
+      setInterestedOfferIds(ids => [...ids, offerId])
+      toast.success('Thanks! Our counselor will contact you soon.')
+    } catch {
+      toast.error('Could not send your interest. Please try again.')
+    } finally { setInterestPending(false) }
+  }
+
+  const offerSlides = courseOffers.map((offer, index) => ({
+    id: offer.id, courseOffer: true, title: offer.course_name, subtitle: offer.description,
+    color: ['#0EA5E9', '#16A34A', '#F59E0B', '#EC4899'][index % 4],
+    softColor: ['#E0F2FE', '#DCFCE7', '#FEF3C7', '#FCE7F3'][index % 4],
+  }))
+  const proudSlides = [...IIE_PROUD_SLIDES.slice(0, 2), ...(offerSlides.length ? offerSlides : IIE_PROUD_SLIDES.slice(2))]
 
   useEffect(() => {
     const studentId = data?.student?.student_id
@@ -1601,11 +1651,12 @@ export function StudentDashboard() {
   }, [liveNews.length])
 
   useEffect(() => {
+    setActiveProudIndex(0)
     const timer = setInterval(() => {
-      setActiveProudIndex(index => (index + 1) % IIE_PROUD_SLIDES.length)
+      setActiveProudIndex(index => (index + 1) % proudSlides.length)
     }, 5000)
     return () => clearInterval(timer)
-  }, [])
+  }, [proudSlides.length])
 
   const scheduleFeedbackPrompt = (delay = STUDENT_FEEDBACK_INTERVAL_MS) => {
     if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current)
@@ -1713,7 +1764,7 @@ export function StudentDashboard() {
             <li>Confirm every session as completed after your trainer marks it complete.</li>
           </ul>
         </section>
-      ) : <IIEProudCarousel activeIndex={activeProudIndex} />}
+      ) : <IIEProudCarousel activeIndex={activeProudIndex} slides={proudSlides} interestedIds={interestedOfferIds} interestPending={interestPending} onInterest={expressOfferInterest} />}
       {isBirthday ? (
         <div className="student-card student-birthday-card">
           <div className="student-birthday-confetti" aria-hidden="true">

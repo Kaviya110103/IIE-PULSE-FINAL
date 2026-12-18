@@ -19,6 +19,73 @@ from rest_framework.test import APIClient
 from .daily_activity import parse_questions
 
 
+class CourseOfferTests(TestCase):
+    def setUp(self):
+        from .models import Employee
+        self.client = APIClient()
+        self.counselor = User.objects.create_user('offer-counselor', password='secret')
+        self.other = User.objects.create_user('other-counselor', password='secret')
+        for index, user in enumerate((self.counselor, self.other), start=1):
+            Employee.objects.create(
+                user=user, staff_id=f'OFFER{index}', email=f'offer{index}@example.com',
+                first_name='Course', last_name='Counselor', mobile_no=9000000100 + index,
+                date_of_birth=date(1990, 1, 1), designation='counselor', branch='100ft',
+                gender='Female', address='Coimbatore',
+            )
+
+    def test_public_read_and_counselor_owned_management(self):
+        from .models import CourseOffer
+        url = '/api/course-offers/'
+        payload = {'course_name': 'Data Analytics', 'description': 'Build practical analytics skills with IIE.'}
+        self.assertEqual(self.client.post(url, payload, format='json').status_code, 401)
+        self.client.force_authenticate(user=self.counselor)
+        created = self.client.post(url, payload, format='json')
+        self.assertEqual(created.status_code, 201)
+        offer_id = created.data['id']
+        self.assertEqual(CourseOffer.objects.get(pk=offer_id).created_by, self.counselor)
+        self.assertEqual(len(self.client.get(f'{url}?mine=1').data), 1)
+        self.client.force_authenticate(user=None)
+        self.assertEqual(self.client.get(url).data[0]['course_name'], payload['course_name'])
+        self.client.force_authenticate(user=self.other)
+        self.assertEqual(self.client.patch(f'{url}{offer_id}/', {'course_name': 'Changed'}, format='json').status_code, 403)
+        self.assertEqual(self.client.delete(f'{url}{offer_id}/').status_code, 403)
+        self.client.force_authenticate(user=self.counselor)
+        self.assertEqual(self.client.patch(f'{url}{offer_id}/', {'course_name': 'Advanced Analytics'}, format='json').status_code, 200)
+        self.assertEqual(self.client.delete(f'{url}{offer_id}/').status_code, 204)
+        self.assertFalse(CourseOffer.objects.filter(pk=offer_id).exists())
+
+    def test_offer_copy_must_fit_poster(self):
+        self.client.force_authenticate(user=self.counselor)
+        self.assertEqual(self.client.post('/api/course-offers/', {
+            'course_name': 'A' * 61, 'description': 'Short description for poster.'
+        }, format='json').status_code, 400)
+        self.assertEqual(self.client.post('/api/course-offers/', {
+            'course_name': 'Python', 'description': 'Too short'
+        }, format='json').status_code, 400)
+
+    def test_student_interest_is_saved_once_and_visible_to_counselor(self):
+        from .models import CourseOffer, CourseOfferInterest, Students
+        offer = CourseOffer.objects.create(course_name='AWS', description='Learn cloud skills with IIE.', created_by=self.counselor)
+        user = User.objects.create_user('offer-student', password='secret')
+        student = Students.objects.create(
+            user=user, student_id='OFFER-STU1', email='offerstudent@example.com',
+            first_name='Student', last_name='One', mobile_no='9000000001',
+            date_of_birth=date(2000, 1, 1), city='Coimbatore', state='Tamil Nadu',
+            qualification='Graduate', course='AWS', gender='Female', branch='100ft',
+        )
+        url = f'/api/course-offers/{offer.id}/interest/'
+        self.assertEqual(self.client.post(url, {}, format='json').status_code, 403)
+        self.client.force_authenticate(user=user)
+        self.assertEqual(self.client.post(url, {}, format='json').status_code, 201)
+        self.assertEqual(self.client.post(url, {}, format='json').status_code, 200)
+        self.assertEqual(CourseOfferInterest.objects.filter(offer=offer, student=student).count(), 1)
+        self.assertEqual(self.client.get('/api/course-offers/interests/').data['offer_ids'], [offer.id])
+        self.client.force_authenticate(user=self.counselor)
+        leads = self.client.get('/api/counselor/interested-students/').data['results']
+        self.assertEqual(leads[0]['area_of_interest'], 'AWS')
+        self.assertEqual(leads[0]['source'], 'course_offer')
+
+
 class InterestedStudentCallbackTests(TestCase):
     def setUp(self):
         self.client = APIClient()
@@ -68,6 +135,19 @@ class InterestedStudentCallbackTests(TestCase):
         response = self.client.get('/api/counselor/interested-students/')
         self.assertEqual(response.status_code, 200)
         self.assertEqual([item['name'] for item in response.data['results']], ['Interested Candidate'])
+
+    def test_public_interest_uses_signed_session_and_is_idempotent(self):
+        from .models import CourseOffer, CourseOfferInterest
+        offer = CourseOffer.objects.create(course_name='AWS', description='Learn cloud skills with IIE.', created_by=self.counselor_user)
+        url = f'/api/course-offers/{offer.id}/interest/'
+        self.assertEqual(self.client.post(url, {'public_session': 'invalid'}, format='json').status_code, 403)
+        self.assertEqual(self.client.post(url, {'public_session': self.session}, format='json').status_code, 201)
+        self.assertEqual(self.client.post(url, {'public_session': self.session}, format='json').status_code, 200)
+        self.assertEqual(CourseOfferInterest.objects.filter(offer=offer, public_user=self.public_user).count(), 1)
+        self.assertEqual(self.client.get('/api/course-offers/interests/', {'public_session': self.session}).data['offer_ids'], [offer.id])
+        self.client.force_authenticate(user=self.counselor_user)
+        leads = self.client.get('/api/counselor/interested-students/').data['results']
+        self.assertEqual(leads[0]['area_of_interest'], 'AWS')
 
 
 @unittest.skip('Google Sheet practice source replaced by admin CSV uploads')
@@ -192,6 +272,192 @@ class PublicSkillsetLimitTests(TestCase):
                          option_a='Yes', option_b='No', correct_answer='A')
             for i in range(1, 33)
         ])
+
+    def _add_second_level(self):
+        from .models import Quiz, QuizQuestion
+        quiz = Quiz.objects.get(title='Open practice')
+        QuizQuestion.objects.bulk_create([
+            QuizQuestion(quiz=quiz, question_number=i, question_text=f'Question {i}',
+                         option_a='Yes', option_b='No', correct_answer='A')
+            for i in range(33, 61)
+        ])
+
+    def _submit_level(self, key, correct, level=1):
+        from .skillset_stream import stream_state
+        state = stream_state(key, day=level)
+        for number in range(30):
+            state = stream_state(key, 'answer', 'A' if number < correct else 'B', day=level)
+            if number < 29:
+                state = stream_state(key, 'next', day=level)
+        self.assertTrue(state['can_end'])
+        return stream_state(key, 'end', day=level)
+
+    def test_level_star_boundaries(self):
+        from .skillset_stream import score_stars
+        self.assertEqual([score_stars(value) for value in (0, 14, 15, 21, 22, 29, 30)],
+                         [0, 0, 1, 1, 2, 2, 3])
+
+    def test_public_zero_star_retake_then_two_stars_recharges(self):
+        from .skillset_stream import day_status, stream_state
+        from .models import SkillsetProgress
+        self._add_second_level()
+        key = 'public:zero-star'
+        first = self._submit_level(key, 14)
+        self.assertEqual(first['stars'], 0)
+        self.assertTrue(first['can_retake'])
+        self.assertEqual(day_status(key, 2)['status'], 'locked')
+        with self.assertRaises(ValueError):
+            stream_state(key, day=2)
+        stream_state(key, 'retake', day=1)
+        second = self._submit_level(key, 22)
+        self.assertEqual(second['stars'], 2)
+        self.assertFalse(second['can_retake'])
+        self.assertEqual(day_status(key, 2)['status'], 'locked')
+        expiry = SkillsetProgress.objects.get(learner_key=f'{key}:day:1:attempt:2').recharge_expires_at
+        self.assertIsNotNone(expiry)
+        with patch('connect.skillset_stream.timezone.now', return_value=expiry + timedelta(seconds=1)):
+            self.assertEqual(day_status(key, 2)['status'], 'available')
+        self.assertEqual(SkillsetProgress.objects.get(learner_key=f'{key}:day:1').stars, 0)
+        self.assertEqual(SkillsetProgress.objects.get(learner_key=f'{key}:day:1:attempt:2').stars, 2)
+
+    def test_public_three_stars_recharges(self):
+        from .skillset_stream import day_status
+        from .models import SkillsetProgress
+        self._add_second_level()
+        key = 'public:perfect-level'
+        result = self._submit_level(key, 30)
+        self.assertEqual(result['stars'], 3)
+        self.assertFalse(result['can_retake'])
+        self.assertEqual(day_status(key, 2)['status'], 'locked')
+        expiry = SkillsetProgress.objects.get(learner_key=f'{key}:day:1').recharge_expires_at
+        self.assertIsNotNone(expiry)
+        with patch('connect.skillset_stream.timezone.now', return_value=expiry + timedelta(seconds=1)):
+            self.assertEqual(day_status(key, 2)['status'], 'available')
+
+    def test_public_each_level_recharges_even_after_three_stars(self):
+        from .models import Quiz, QuizQuestion, SkillsetProgress
+        from .skillset_stream import day_status, stream_state
+        self._add_second_level()
+        quiz = Quiz.objects.get(title='Open practice')
+        QuizQuestion.objects.bulk_create([
+            QuizQuestion(quiz=quiz, question_number=i, question_text=f'Question {i}',
+                         option_a='Yes', option_b='No', correct_answer='A')
+            for i in range(61, 91)
+        ])
+        key = 'public:three-levels'
+        self._submit_level(key, 30)
+        first_expiry = SkillsetProgress.objects.get(learner_key=f'{key}:day:1').recharge_expires_at
+        with patch('connect.skillset_stream.timezone.now', return_value=first_expiry + timedelta(seconds=1)):
+            self._submit_level(key, 22, level=2)
+        second_expiry = SkillsetProgress.objects.get(learner_key=f'{key}:day:2').recharge_expires_at
+        self.assertEqual(second_expiry, first_expiry + timedelta(hours=12, seconds=1))
+        self.assertEqual(day_status(key, 3, now=second_expiry - timedelta(seconds=1))['status'], 'locked')
+        with self.assertRaises(ValueError):
+            stream_state(key, day=3)
+        self.assertEqual(day_status(key, 3, now=second_expiry)['status'], 'available')
+
+    @patch('connect.push.send_public_push')
+    def test_level_unlock_notification_sent_only_once(self, send_push):
+        from .models import PublicUser, SkillsetProgress
+        from .push import send_due_public_practice_unlocks
+        public = PublicUser.objects.create(name='Level Learner', username='level-learner', password=make_password('secret'))
+        completed = timezone.now() - timedelta(hours=12, minutes=1)
+        progress = SkillsetProgress.objects.create(
+            learner_key=f'public:{public.pk}:day:1', phase='completed', stars=3,
+            completed_at=completed, recharge_expires_at=completed + timedelta(hours=12),
+        )
+        send_push.return_value = ['ExponentPushToken[practice-device]']
+        self.assertEqual(send_due_public_practice_unlocks(), 1)
+        self.assertEqual(send_due_public_practice_unlocks(), 0)
+        progress.refresh_from_db()
+        self.assertIsNotNone(progress.public_unlock_notified_at)
+        self.assertEqual(send_push.call_args.args[1], 'Level 2 unlocked')
+
+    def test_student_zero_star_unlocks_and_can_retake_without_recharge(self):
+        from .skillset_stream import day_status, stream_state
+        self._add_second_level()
+        key = 'student:unlimited'
+        first = self._submit_level(key, 0)
+        self.assertEqual(first['stars'], 0)
+        self.assertTrue(first['can_retake'])
+        self.assertEqual(day_status(key, 2)['status'], 'available')
+        self.assertIsNotNone(stream_state(key, day=2)['question'])
+        self.assertIsNotNone(stream_state(key, 'retake', day=1)['question'])
+        self.assertEqual(self._submit_level(key, 21)['stars'], 1)
+        self.assertEqual(day_status(key, 2)['status'], 'available')
+        self.assertIsNotNone(stream_state(key, 'retake', day=1)['question'])
+
+    def test_enrolled_account_keeps_full_energy_with_linked_public_progress(self):
+        from .skillset_stream import day_status, stream_state
+        from .models import SkillsetProgress
+        self._add_second_level()
+        key = 'public:promoted-student'
+        SkillsetProgress.objects.create(
+            learner_key=f'{key}:day:1', phase='completed', stars=1,
+            completed_at=timezone.now(), recharge_expires_at=timezone.now() + timedelta(hours=12),
+        )
+        self.assertEqual(day_status(key, 2)['status'], 'locked')
+        self.assertEqual(day_status(key, 2, enrolled=True)['status'], 'available')
+        self.assertIsNotNone(stream_state(key, day=2, enrolled=True)['question'])
+        self.assertIsNotNone(stream_state(key, 'retake', day=1, enrolled=True)['question'])
+
+    def test_mobile_days_unlock_only_after_completion_and_twelve_hours(self):
+        from .skillset_stream import day_list, stream_state
+        from .models import SkillsetProgress, Quiz, QuizQuestion
+
+        quiz = Quiz.objects.get(title='Open practice')
+        QuizQuestion.objects.bulk_create([
+            QuizQuestion(quiz=quiz, question_number=i, question_text=f'Question {i}',
+                         option_a='Yes', option_b='No', correct_answer='A')
+            for i in range(33, 61)
+        ])
+
+        key = 'public:mobile-day-test'
+        self.assertEqual([item['id'] for item in day_list(key)], [1, 2])
+        self.assertEqual(day_list(key)[1]['status'], 'locked')
+        with self.assertRaises(ValueError):
+            stream_state(key, day=2)
+
+        state = stream_state(key, day=1)
+        first_day_ids = set()
+        for number in range(30):
+            first_day_ids.add(state['question']['id'])
+            state = stream_state(key, 'answer', 'A' if number < 15 else 'B', day=1)
+            if number < 29:
+                state = stream_state(key, 'next', day=1)
+        self.assertTrue(state['can_end'])
+        submitted = stream_state(key, 'end', day=1)
+        self.assertEqual(submitted['stars'], 1)
+        completed_at = SkillsetProgress.objects.get(learner_key=f'{key}:day:1').completed_at
+        expiry = SkillsetProgress.objects.get(learner_key=f'{key}:day:1').recharge_expires_at
+        self.assertEqual(expiry, completed_at + timedelta(hours=12))
+        self.assertEqual(stream_state(key, 'end', day=1)['stars'], 1)
+        self.assertEqual(SkillsetProgress.objects.get(learner_key=f'{key}:day:1').recharge_expires_at, expiry)
+        self.assertEqual(day_list(key)[1]['status'], 'locked')
+        with patch('connect.skillset_stream.timezone.now', return_value=completed_at + timedelta(hours=12, seconds=1)):
+            self.assertEqual(day_list(key)[1]['status'], 'available')
+            next_day = stream_state(key, day=2)
+        self.assertNotIn(next_day['question']['id'], first_day_ids)
+
+    def test_mobile_day_list_shows_ten_days_at_a_time(self):
+        from .models import Quiz, QuizQuestion, SkillsetProgress
+        from .skillset_stream import day_list
+
+        quiz = Quiz.objects.filter(quiz_scope='admin_global').first()
+        QuizQuestion.objects.bulk_create([
+            QuizQuestion(quiz=quiz, question_number=number, question_text=f'Extra {number}',
+                         option_a='Yes', option_b='No', correct_answer='A')
+            for number in range(33, 361)
+        ])
+        key = 'student:mobile-day-list'
+        self.assertEqual([item['id'] for item in day_list(key)], list(range(1, 11)))
+        for day in range(1, 11):
+            SkillsetProgress.objects.create(
+                learner_key=f'{key}:day:{day}', phase='completed', completed_at=timezone.now(),
+            )
+        self.assertEqual([item['id'] for item in day_list(key)], [11, 12])
+        self.assertEqual([item['id'] for item in day_list(key, group=1)], list(range(1, 11)))
+        self.assertEqual(day_list(key)[0]['status'], 'available')
 
     def test_public_limit_unlocks_after_twelve_hours(self):
         from .skillset_stream import stream_state
@@ -344,8 +610,8 @@ class PublicSkillsetLimitTests(TestCase):
         self.assertEqual(send_due_public_practice_unlocks(), 0)
         self.assertEqual(send_push.call_count, 2)
         self.assertEqual(send_push.call_args.args[0], [public.pk])
-        self.assertEqual(send_push.call_args.args[1], 'Continue your practice')
-        self.assertEqual(send_push.call_args.args[3:], ('/welcome',))
+        self.assertEqual(send_push.call_args.args[1], 'Skillset practice unlocked')
+        self.assertEqual(send_push.call_args.args[3:], ('/welcome', {'module': 'practice'}))
 
     @patch('connect.push.send_public_push')
     def test_unlock_push_waits_twelve_hours(self, send_push):
@@ -398,8 +664,13 @@ class SharedContentPushTests(TestCase):
                     self.assertEqual(enrolled_push.call_args.args[:1], public_push.call_args.args[:1])
                     self.assertEqual(enrolled_push.call_args.args[2], '/welcome')
                     self.assertEqual(public_push.call_args.args[2], '/welcome')
-                    self.assertEqual(enrolled_push.call_args.args[3], {'module': module})
-                    self.assertEqual(public_push.call_args.args[3], {'module': module})
+                    expected = {'module': module, 'itemId': response.data['id']}
+                    if url == '/api/gallery/':
+                        expected['mediaType'] = 'photo'
+                    elif url == '/api/vlogs/':
+                        expected['mediaType'] = 'video'
+                    self.assertEqual(enrolled_push.call_args.args[3], expected)
+                    self.assertEqual(public_push.call_args.args[3], expected)
 
 
 class StudentPushNotificationTests(TestCase):
@@ -2408,6 +2679,33 @@ class ParallelCourseWorkflowTests(TransactionTestCase):
         missing_new_schedule = {'batch_ids': [self.batch_one.pk, new_batch.pk], 'batch_schedules': {}}
         self.assertEqual(self.client.post('/api/assigned-tests/', {**missing_new_schedule, 'test': test.pk}, format='json').status_code, 200)
         self.assertEqual(self.client.post(f'/api/quiz/{quiz.pk}/assign/', missing_new_schedule, format='json').status_code, 200)
+
+    def test_new_quiz_assignment_preserves_legacy_batch_without_schedule(self):
+        new_batch = Batches.objects.create(
+            batch_number=f'LEGACY-LATER-{uuid4().hex[:8]}', course_type='software',
+            course_name=self.course, faculty=self.trainer_one,
+            start_date=date(2026, 1, 1), end_date=date(2026, 3, 1),
+            batch_timing='morning', branch='100ft',
+        )
+        quiz = Quiz.objects.create(title='Legacy quiz', quiz_scope='staff_batch', created_by=self.trainer_one)
+        QuizQuestion.objects.create(
+            quiz=quiz, question_number=1, question_text='Choose A',
+            option_a='A', option_b='B', correct_answer='A',
+        )
+        quiz.assigned_batches.add(self.batch_one)
+        self.client.force_authenticate(user=self.trainer_one_user)
+        response = self.client.post(f'/api/quiz/{quiz.pk}/assign/', {
+            'batch_ids': [new_batch.pk],
+            'batch_schedules': {str(new_batch.pk): {
+                'test_date': (timezone.localdate() + timedelta(days=1)).isoformat(),
+                'duration_minutes': 30,
+            }},
+        }, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        quiz.refresh_from_db()
+        self.assertSetEqual(set(quiz.assigned_batches.values_list('id', flat=True)), {self.batch_one.pk, new_batch.pk})
+        self.assertNotIn(str(self.batch_one.pk), quiz.batch_schedules)
+        self.assertIn(str(new_batch.pk), quiz.batch_schedules)
 
     def test_staff_can_sync_test_assignments_and_set_a_batch_window(self):
         test = QuizTest.objects.create(

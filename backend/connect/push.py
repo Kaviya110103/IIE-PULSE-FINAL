@@ -29,6 +29,7 @@ def send_due_public_practice_unlocks(now=None):
     from django.utils import timezone
 
     from .models import PublicUser, SkillsetProgress
+    from .skillset_stream import DAY_WAIT
 
     now = now or timezone.now()
     due = SkillsetProgress.objects.filter(
@@ -48,9 +49,32 @@ def send_due_public_practice_unlocks(now=None):
                 continue
             if not PublicUser.objects.filter(pk=public_user_id, enrolled_student__isnull=True).exists():
                 continue
-            if send_public_push([public_user_id], 'Continue your practice',
+            if send_public_push([public_user_id], 'Skillset practice unlocked',
                                 'Your next 30 skillset questions are ready. Pick up where you left off!',
-                                '/welcome'):
+                                '/welcome', {'module': 'practice'}):
+                progress.public_unlock_notified_at = now
+                progress.save(update_fields=['public_unlock_notified_at'])
+                sent += 1
+    level_pattern = re.compile(r'^public:(\d+):day:(\d+)(?::attempt:\d+)?$')
+    level_due = SkillsetProgress.objects.filter(
+        learner_key__startswith='public:', phase='completed', stars__gte=1,
+        completed_at__lte=now - DAY_WAIT, public_unlock_notified_at__isnull=True,
+    ).values_list('pk', flat=True)
+    for progress_id in level_due.iterator():
+        with transaction.atomic():
+            progress = SkillsetProgress.objects.select_for_update().get(pk=progress_id)
+            match = level_pattern.fullmatch(progress.learner_key)
+            if not match or progress.public_unlock_notified_at or not progress.completed_at:
+                continue
+            expiry = progress.recharge_expires_at or progress.completed_at + DAY_WAIT
+            if expiry > now:
+                continue
+            public_user_id, level = map(int, match.groups())
+            if not PublicUser.objects.filter(pk=public_user_id, enrolled_student__isnull=True).exists():
+                continue
+            if send_public_push([public_user_id], f'Level {level + 1} unlocked',
+                                f'Your energy has recharged. Level {level + 1} Skillset is ready!',
+                                '/welcome', {'module': 'practice', 'level': level + 1}):
                 progress.public_unlock_notified_at = now
                 progress.save(update_fields=['public_unlock_notified_at'])
                 sent += 1

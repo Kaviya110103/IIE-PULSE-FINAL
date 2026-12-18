@@ -11,3 +11,10 @@ export function practiceTimeLeft(unlockAt: string, now: number) {
   const minutes = Math.floor((seconds % 3600) / 60);
   return `${hours}h ${String(minutes).padStart(2, "0")}m ${String(seconds % 60).padStart(2, "0")}s`;
 }
+
+export function practiceEnergyPercent(unlockAt: string, now: number) {
+  const duration = 12 * 60 * 60 * 1000;
+  const remaining = new Date(unlockAt).getTime() - now;
+  if (!Number.isFinite(remaining)) return 0;
+  return Math.max(0, Math.min(100, (1 - remaining / duration) * 100));
+}
