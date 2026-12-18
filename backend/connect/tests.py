@@ -84,6 +84,41 @@ class CourseOfferTests(TestCase):
         leads = self.client.get('/api/counselor/interested-students/').data['results']
         self.assertEqual(leads[0]['area_of_interest'], 'AWS')
         self.assertEqual(leads[0]['source'], 'course_offer')
+        self.assertEqual(self.client.delete(f'/api/course-offers/{offer.id}/').status_code, 204)
+        self.assertFalse(CourseOffer.objects.filter(pk=offer.id).exists())
+        self.assertFalse(CourseOfferInterest.objects.filter(offer_id=offer.id).exists())
+
+    def test_offer_interest_is_individual_to_each_student(self):
+        from .models import CourseOffer, CourseOfferInterest, Students
+        offer = CourseOffer.objects.create(course_name='AWS', description='Learn cloud skills with IIE.', created_by=self.counselor)
+        learners = []
+        for number in (1, 2):
+            user = User.objects.create_user(f'offer-learner-{number}', password='secret')
+            Students.objects.create(
+                user=user, student_id=f'OFFER-LEARNER-{number}', email=f'learner{number}@example.com',
+                first_name=f'Learner{number}', last_name='Test', mobile_no=f'900000000{number}',
+                date_of_birth=date(2000, 1, 1), city='Coimbatore', state='Tamil Nadu',
+                qualification='Graduate', course='AWS', gender='Female', branch='100ft',
+            )
+            learners.append(user)
+
+        self.client.force_authenticate(user=learners[0])
+        self.assertEqual(self.client.post(f'/api/course-offers/{offer.id}/interest/', {}, format='json').status_code, 201)
+        first = self.client.get('/api/course-offers/interests/')
+        self.assertEqual(first.data['offer_ids'], [offer.id])
+        self.assertEqual(first['Cache-Control'], 'private, no-store')
+
+        self.client.force_authenticate(user=learners[1])
+        second = self.client.get('/api/course-offers/interests/')
+        self.assertEqual(second.data['offer_ids'], [])
+        self.assertEqual(second['Cache-Control'], 'private, no-store')
+
+        self.client.force_authenticate(user=self.counselor)
+        leads = self.client.get('/api/counselor/interested-students/').data['results']
+        offer_leads = [lead for lead in leads if lead['source'] == 'course_offer']
+        self.assertEqual(len(offer_leads), 1)
+        self.assertEqual(offer_leads[0]['name'], 'Learner1 Test')
+        self.assertEqual(CourseOfferInterest.objects.filter(offer=offer).count(), 1)
 
 
 class InterestedStudentCallbackTests(TestCase):
@@ -662,6 +697,9 @@ class SharedContentPushTests(TestCase):
                     self.assertEqual(public_push.call_count, 1)
                     self.assertEqual(enrolled_push.call_args.args[0], title)
                     self.assertEqual(enrolled_push.call_args.args[:1], public_push.call_args.args[:1])
+                    if module == 'gallery':
+                        self.assertNotIn(values.get('title', ''), enrolled_push.call_args.args[1])
+                        self.assertEqual(response.data['title'], 'Gallery photo' if url == '/api/gallery/' else 'Gallery video')
                     self.assertEqual(enrolled_push.call_args.args[2], '/welcome')
                     self.assertEqual(public_push.call_args.args[2], '/welcome')
                     expected = {'module': module, 'itemId': response.data['id']}
@@ -671,6 +709,14 @@ class SharedContentPushTests(TestCase):
                         expected['mediaType'] = 'video'
                     self.assertEqual(enrolled_push.call_args.args[3], expected)
                     self.assertEqual(public_push.call_args.args[3], expected)
+
+    def test_existing_gallery_file_titles_are_not_exposed(self):
+        from .models import GalleryItem, VlogItem
+        with tempfile.TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            GalleryItem.objects.create(title='old_photo_filename', folder_name='Graduation Day', image='gallery/old_photo_filename.png')
+            VlogItem.objects.create(title='old_video_filename', folder_name='Graduation Day', video='vlogs/old_video_filename.mp4')
+            self.assertEqual(self.client.get('/api/gallery/').data['results'][0]['title'], 'Graduation Day')
+            self.assertEqual(self.client.get('/api/vlogs/').data['results'][0]['title'], 'Graduation Day')
 
 
 class StudentPushNotificationTests(TestCase):
@@ -2200,14 +2246,23 @@ class StudentChallengePhaseOneTests(TestCase):
             {self.batch.id, self.other_batch.id},
         )
 
-    def test_student_sees_only_global_and_assigned_batch_quizzes(self):
+    def test_student_sees_only_assigned_staff_quizzes(self):
         global_quiz = Quiz.objects.create(
             title='All students quiz', quiz_scope='admin_global', audience='students', is_published=True
         )
+        global_quiz.assigned_batches.add(self.batch)
         assigned_quiz = Quiz.objects.create(
             title='Assigned batch quiz', quiz_scope='staff_batch', created_by=self.staff, is_published=True
         )
         assigned_quiz.assigned_batches.add(self.batch)
+        global_question = QuizQuestion.objects.create(
+            quiz=global_quiz, question_number=1, question_text='Skillset only?',
+            option_a='Yes', option_b='No', correct_answer='A',
+        )
+        staff_question = QuizQuestion.objects.create(
+            quiz=assigned_quiz, question_number=1, question_text='Staff quiz only?',
+            option_a='Yes', option_b='No', correct_answer='A',
+        )
         hidden_quiz = Quiz.objects.create(
             title='Other batch quiz', quiz_scope='staff_batch', created_by=self.staff, is_published=True
         )
@@ -2218,9 +2273,16 @@ class StudentChallengePhaseOneTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         titles = {item['title'] for item in response.json()['results']}
-        self.assertIn(global_quiz.title, titles)
+        self.assertNotIn(global_quiz.title, titles)
         self.assertIn(assigned_quiz.title, titles)
         self.assertNotIn(hidden_quiz.title, titles)
+        legacy_titles = {item['title'] for item in self.client.get('/api/quiz/').json()['results']}
+        self.assertNotIn(global_quiz.title, legacy_titles)
+        self.assertIn(assigned_quiz.title, legacy_titles)
+        self.assertEqual(self.client.post(f'/api/quiz/{global_quiz.id}/take/', {'answers': {}}, format='json').status_code, 404)
+        from .skillset_stream import _question_ids
+        self.assertIn(global_question.id, _question_ids())
+        self.assertNotIn(staff_question.id, _question_ids())
 
 
 class ParallelCourseWorkflowTests(TransactionTestCase):

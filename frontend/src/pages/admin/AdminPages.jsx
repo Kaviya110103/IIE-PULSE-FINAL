@@ -6035,8 +6035,7 @@ function AdminMediaManager({ mode = 'gallery' }) {
     try {
       await Promise.all(files.map(file => {
         const data = new FormData()
-        const baseTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim()
-        data.append('title', baseTitle || folderName)
+        data.append('title', isAwards ? file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim() || folderName : folderName)
         data.append('description', form.description || '')
         data.append('folder_name', folderName)
         data.append(config.fileKey, file)
@@ -6055,7 +6054,7 @@ function AdminMediaManager({ mode = 'gallery' }) {
   }
 
   const remove = async (item) => {
-    if (!window.confirm(`Delete "${item.title}"?`)) return
+    if (!window.confirm(`Delete this ${isAwards ? 'award' : config.fileKey === 'image' ? 'photo' : 'video'}?`)) return
     try {
       await api.delete(`${config.endpoint}${item.id}/`)
       toast.success('Deleted')
@@ -6182,18 +6181,6 @@ function AdminMediaManager({ mode = 'gallery' }) {
                 <div style={{ fontSize: 12, fontWeight: 900, color: '#334155', marginBottom: 6 }}>
                   Selected {form.files.length} file{form.files.length > 1 ? 's' : ''}
                 </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  {form.files.slice(0, 5).map(file => (
-                    <span key={`${file.name}-${file.size}`} style={{ fontSize: 11, background: '#f1f5f9', color: '#475569', borderRadius: 999, padding: '4px 8px' }}>
-                      {file.webkitRelativePath || file.name}
-                    </span>
-                  ))}
-                  {form.files.length > 5 ? (
-                    <span style={{ fontSize: 11, background: '#ede9fe', color: '#5523d2', borderRadius: 999, padding: '4px 8px' }}>
-                      +{form.files.length - 5} more
-                    </span>
-                  ) : null}
-                </div>
               </div>
             ) : null}
           </div>
@@ -6239,7 +6226,7 @@ function AdminMediaManager({ mode = 'gallery' }) {
                 {latest ? (
                   <div style={{ marginTop: 12, height: 86, borderRadius: 12, overflow: 'hidden', background: '#111827' }}>
                     {config.fileKey === 'image' ? (
-                      <img src={resolveAdminMediaUrl(latest.image)} alt={latest.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                      <img src={resolveAdminMediaUrl(latest.image)} alt="Gallery preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                     ) : (
                       <video src={resolveAdminMediaUrl(latest.video)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} muted />
                     )}
@@ -6265,7 +6252,7 @@ function AdminMediaManager({ mode = 'gallery' }) {
                         {config.fileKey === 'image' ? (
                           <img
                             src={resolveAdminMediaUrl(item.image)}
-                            alt={item.title}
+                            alt={isAwards ? item.title : 'Gallery photo'}
                             style={{ width: 86, height: 58, objectFit: 'cover', borderRadius: 8, border: '1px solid #e5e7eb' }}
                           />
                         ) : (

@@ -9,7 +9,7 @@ import api from "@/services/api";
 import { registerPublicPushNotifications, registerStudentPushNotifications, subscribeToStudentPushTaps } from "@/services/pushNotifications";
 
 const HOME_PATH = "/welcome";
-const NO_SWIPE_PATHS = new Set(["/", HOME_PATH, "/dashboard", "/loginform", "/register", "/public-overview"]);
+const NO_SWIPE_PATHS = new Set(["/", HOME_PATH, "/dashboard", "/loginform", "/walkthrough", "/register", "/public-overview"]);
 const DETAIL_BACK_PATHS = new Set(["/material-viewer", "/zip-viewer"]);
 const MATERIAL_READING_PATHS = new Set(["/materials", "/material-viewer", "/zip-viewer", "/library"]);
 const INACTIVITY_LIMIT = 5 * 60 * 1000;
@@ -83,7 +83,10 @@ export default function TabsLayout() {
     });
     return () => { cancelled = true; clearInterval(retry); foreground.remove(); };
   }, [authReady, pathname]);
-  useEffect(() => subscribeToStudentPushTaps(route => router.push(route as any)), [router]);
+  useEffect(() => {
+    if (!authReady) return;
+    return subscribeToStudentPushTaps(route => router.push(route as any));
+  }, [authReady, router]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activityUnread, setActivityUnread] = useState(false);
   useEffect(() => {
@@ -354,6 +357,7 @@ export default function TabsLayout() {
           >
             <Tabs.Screen name="index" />
             <Tabs.Screen name="loginform" />
+            <Tabs.Screen name="walkthrough" />
             <Tabs.Screen name="register" />
             <Tabs.Screen name="dashboard" />
             <Tabs.Screen name="welcome" />

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import RegistrationConsent from '../../components/RegistrationConsent'
 import { useLocation, useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
-import { CheckCircle2, ChevronLeft, ChevronRight, FileCheck2, LogIn, MapPin, Sparkles, UserPlus } from 'lucide-react'
+import { CheckCircle2, ChevronLeft, ChevronRight, FileCheck2, LogIn, MapPin, Sparkles, UserPlus, Zap, LockKeyhole, Trophy, RotateCcw } from 'lucide-react'
 import api, { getApiErrorMessage } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import { StudentPageHeader, StudentSectionHeader, StudentStyles } from '../student/StudentPages'
@@ -24,6 +24,10 @@ const practiceTimeLeft = (unlockAt, now) => {
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.floor((seconds % 3600) / 60)
   return `${hours}h ${String(minutes).padStart(2, '0')}m ${String(seconds % 60).padStart(2, '0')}s`
+}
+const practiceEnergyPercent = (unlockAt, now) => {
+  const remaining = new Date(unlockAt).getTime() - now
+  return Number.isFinite(remaining) ? Math.max(0, Math.min(100, (1 - remaining / (12 * 60 * 60 * 1000)) * 100)) : 0
 }
 
 const accessStyles = `
@@ -302,11 +306,25 @@ export function PublicUserPortal() {
   return <div className="public-portal student-root"><StudentStyles /><style>{accessStyles}</style><main className="public-portal-main">{renderContent()}</main></div>
 }
 
+function SkillsetEnergyGauge({ unlockAt, now }) {
+  const percent = practiceEnergyPercent(unlockAt, now)
+  return <div className="skillset-energy-gauge"><div className="skillset-energy-gauge-label"><span><Zap size={15} aria-hidden="true" /> Energy</span><b>{Math.round(percent)}%</b></div><div className="skillset-energy-track" role="progressbar" aria-label="Energy recharge" aria-valuenow={Math.round(percent)} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${percent}%` }} /><i aria-hidden="true" /><i aria-hidden="true" /><i aria-hidden="true" /></div></div>
+}
+
 export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLoading }) {
   const { user } = useAuth()
-  const [quizzes, setQuizzes] = useState(providedQuizzes || [])
-  const [loading, setLoading] = useState(!providedQuizzes)
+  const [quizzes, setQuizzes] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [selectedLevel, setSelectedLevel] = useState(null)
+  const [levelGroup, setLevelGroup] = useState(null)
+  const [maxLevelGroup, setMaxLevelGroup] = useState(1)
   const [stream, setStream] = useState(null)
+  const [starCelebration, setStarCelebration] = useState(null)
+  useEffect(() => {
+    if (!starCelebration) return undefined
+    const timer = setTimeout(() => setStarCelebration(null), 5000)
+    return () => clearTimeout(timer)
+  }, [starCelebration])
   const [progress, setProgress] = useState(null)
   const [result, setResult] = useState(null)
   const [resultLoading, setResultLoading] = useState(false)
@@ -316,21 +334,19 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
   const [requestingCall, setRequestingCall] = useState(false)
   const [now, setNow] = useState(Date.now())
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer) }, [])
-  const loadResult = async (page = 1) => {
+  const loadResult = async (page = 1, level = selectedLevel) => {
     setResultLoading(true)
     try {
-      const response = await api.get('/quiz/practice/result/', { params: { page, ...(user?.public_session ? { public_session: user.public_session } : {}) } })
+      const response = await api.get('/quiz/practice/result/', { params: { page, day: level, ...(user?.public_session ? { public_session: user.public_session } : {}) } })
       setResult(current => page > 1 && current ? { ...response.data, results: [...current.results, ...response.data.results] } : response.data)
     } catch (error) { toast.error(getApiErrorMessage(error) || 'Could not load results') }
     finally { setResultLoading(false) }
   }
-  useEffect(() => {
-    if (providedQuizzes) { setQuizzes(providedQuizzes); return }
-    api.get('/quiz/practice/', { params: user?.public_session ? { public_session: user.public_session } : {} })
-      .then(response => setQuizzes(response.data?.results || []))
+  const loadLevels = (group = levelGroup) => api.get('/quiz/practice/', { params: { days: 1, ...(group ? { group } : {}), ...(user?.public_session ? { public_session: user.public_session } : {}) } })
+      .then(response => { setQuizzes(response.data?.results || []); setLevelGroup(response.data?.group || 1); setMaxLevelGroup(response.data?.max_group || 1) })
       .catch(() => toast.error('Could not load skillset questions'))
       .finally(() => setLoading(false))
-  }, [providedQuizzes, user?.public_session])
+  useEffect(() => { loadLevels(null) }, [user?.public_session])
   useEffect(() => {
     let mounted = true
     api.get('/quiz/practice/progress/', { params: user?.public_session ? { public_session: user.public_session } : {} })
@@ -338,14 +354,16 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
       .catch(() => {})
     return () => { mounted = false }
   }, [user?.public_session])
-  const start = async () => {
+  const start = async (level = selectedLevel) => {
     if (busy) return
     setBusy(true)
+    setResult(null)
     try {
-      const response = await api.get('/quiz/practice/stream/', { params: user?.public_session ? { public_session: user.public_session } : {} })
+      const response = await api.get('/quiz/practice/stream/', { params: { day: level, ...(user?.public_session ? { public_session: user.public_session } : {}) } })
+      setSelectedLevel(level)
       setStream(response.data)
       setProgress({ started: true, completed: response.data.phase === 'completed', correct_count: response.data.correct_count, wrong_count: response.data.wrong_count, locked: response.data.locked, unlock_at: response.data.unlock_at })
-      if (response.data.phase === 'completed') loadResult()
+      if (response.data.phase === 'completed') loadResult(1, level)
     } catch (error) { toast.error(getApiErrorMessage(error) || 'Could not load skillset questions') }
     finally { setBusy(false) }
   }
@@ -353,11 +371,16 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
     if (busy) return
     setBusy(true)
     try {
-      const response = await api.post('/quiz/practice/stream/', { action, ...(answer ? { answer } : {}), ...(user?.public_session ? { public_session: user.public_session } : {}) })
+      const response = await api.post('/quiz/practice/stream/', { day: selectedLevel, action, ...(answer ? { answer } : {}), ...(user?.public_session ? { public_session: user.public_session } : {}) })
+      if (action === 'answer') {
+        const earnedStars = count => count >= 30 ? 3 : count >= 22 ? 2 : count >= 15 ? 1 : 0
+        const newStars = earnedStars(response.data.correct_count || 0)
+        if (newStars > earnedStars(stream?.correct_count || 0)) setStarCelebration({ stars: newStars, id: Date.now() })
+      }
       setStream(response.data)
       setProgress({ started: true, completed: response.data.phase === 'completed', correct_count: response.data.correct_count, wrong_count: response.data.wrong_count, locked: response.data.locked, unlock_at: response.data.unlock_at })
       if (response.data.phase === 'completed') loadResult()
-      if (action === 'retry') setResult(null)
+      if (action === 'retake') setResult(null)
     } catch (error) { toast.error(getApiErrorMessage(error) || 'Could not save your answer') }
     finally { setBusy(false) }
   }
@@ -380,6 +403,10 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
     ? (stream.retry_correct_count || 0) + (stream.retry_wrong_count || 0) + (selected ? 0 : 1)
     : (stream?.correct_count || 0) + (stream?.wrong_count || 0) + (selected ? 0 : 1)
   return <section className="skillset-shell">
+    {!!starCelebration && <div className="skillset-star-celebration" role="status" aria-live="polite" key={starCelebration.id}>
+      <div className="skillset-star-burst" aria-hidden="true">{Array.from({ length: 9 }, (_, index) => <span key={index} style={{ '--star-index': index }}>★</span>)}</div>
+      <div className="skillset-star-message"><span aria-hidden="true">★</span><strong>Congrats, you earned your {['', 'first', 'second', 'third'][starCelebration.stars]} star!</strong></div>
+    </div>}
     {callRequested && <div role="presentation" onClick={() => setCallRequested(false)} style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(0,0,0,.65)', display: 'grid', placeItems: 'center', padding: 20 }}>
       <div role="dialog" aria-modal="true" aria-label="Call request received" onClick={event => event.stopPropagation()} style={{ width: 'min(100%, 380px)', padding: 24, borderRadius: 8, background: '#fff', color: '#172a21', display: 'grid', gap: 14 }}>
         <h3 style={{ margin: 0 }}>Request received</h3><p style={{ margin: 0 }}>Our counselor will call you soon.</p>
@@ -396,34 +423,45 @@ export function PracticeSkillset({ quizzes: providedQuizzes, loading: providedLo
         </div>
       </div>
     </div>}
-    <div className="skillset-head"><h2>Practice Your Skillset</h2></div>
+    <div className="skillset-head"><div className="skillset-title"><Zap size={23} aria-hidden="true" /><h2>Practice Your Skillset</h2></div><span className="skillset-head-tag"><Sparkles size={15} aria-hidden="true" /> Level up</span></div>
     {stream ? <>
-      <div className="skillset-attempt-head"><h3>{stream.phase === 'completed' ? 'Challenge Result' : stream.phase === 'retry' ? 'Second Chance' : 'Keep practicing'}</h3><button className="skillset-action is-secondary" type="button" onClick={() => setStream(null)}>Back</button></div>
+      <div className="skillset-attempt-head"><h3>{stream.phase === 'completed' ? `Level ${selectedLevel} Result` : `Level ${selectedLevel}`}</h3><button className="skillset-action is-secondary" type="button" onClick={() => { setStream(null); loadLevels() }}>Back</button></div>
       <div className="skillset-result" role="status"><strong className="skillset-score-good">{stream.correct_count} Correct</strong><strong className="skillset-score-bad">{stream.wrong_count} Wrong</strong></div>
+      <div className="skillset-meter" role="progressbar" aria-label="Level progress" aria-valuenow={Math.min(30, stream.correct_count + stream.wrong_count)} aria-valuemin={0} aria-valuemax={30}><span style={{ width: `${Math.min(100, (stream.correct_count + stream.wrong_count) / 30 * 100)}%` }} /></div>
       {lockNotice}
       {stream.phase === 'completed' && <>
-        <div className="skillset-summary"><strong>{stream.final_percentage}%</strong><span>{stream.retry_correct_count ? `First round ${stream.percentage}% · ${stream.retry_correct_count} corrected on second chance` : `First round ${stream.percentage}%`}</span></div>
-        {stream.has_retry && <button className="skillset-action" type="button" disabled={busy} onClick={() => advance('retry')}>Retry Wrong Answers</button>}
+        <div className="skillset-summary"><strong>{'★'.repeat(stream.stars || 0)}{'☆'.repeat(3 - (stream.stars || 0))} · {stream.stars || 0}/3 Stars</strong><span>{stream.correct_count} of 30 correct · {stream.final_percentage}%</span></div>
+        {stream.locked && stream.unlock_at && new Date(stream.unlock_at).getTime() > now && <div className="skillset-energy" role="status"><div className="skillset-energy-icon"><Zap size={27} aria-hidden="true" /></div><div className="skillset-energy-content"><strong>Your energy is low</strong><p>Recharging in <b>{practiceTimeLeft(stream.unlock_at, now)}</b></p><SkillsetEnergyGauge unlockAt={stream.unlock_at} now={now} /><small>Come back then to play Level {selectedLevel + 1}!</small></div></div>}
+        {stream.can_retake && <button className="skillset-action" type="button" disabled={busy} onClick={() => advance('retake')}>Retake Level</button>}
         {resultLoading && !result && <p>Loading results...</p>}
         {(result?.results || []).map((item, index) => <article key={`${item.question_text}-${index}`} className={`skillset-review ${item.is_correct ? '' : 'is-wrong'}`}>
           <strong>Question {index + 1}: {item.question_text}</strong>
           <p>First answer: {item.selected_answer ? `${item.selected_answer}. ${item[`option_${item.selected_answer.toLowerCase()}`]}` : 'Earlier answer not recorded'}</p>
-          {item.retry_selected && <p>Second chance: {item.retry_selected}. {item[`option_${item.retry_selected.toLowerCase()}`]}</p>}
           <p>Correct answer: {item.correct_answer}. {item[`option_${item.correct_answer.toLowerCase()}`]}</p>
           {item.explanation && <p>Explanation: {item.explanation}</p>}
         </article>)}
         {result?.next_page && <button className="skillset-action is-secondary" type="button" disabled={resultLoading} onClick={() => loadResult(result.next_page)}>{resultLoading ? 'Loading...' : 'Load more results'}</button>}
       </>}
-      {question && <fieldset className="skillset-question"><legend>{stream.phase === 'retry' ? 'Second Chance' : 'Challenge'} · Question {questionNumber}</legend>
+      {question && <fieldset className="skillset-question"><legend>Level {selectedLevel} · Question {questionNumber}</legend>
         <p className="skillset-question-text">{question.question_text}</p>
         {['a', 'b', 'c', 'd'].filter(key => question[`option_${key}`]).map(key => <button key={key} type="button" disabled={busy || !!selected} className={`skillset-option ${selected && question.correct_answer === key.toUpperCase() ? 'is-correct' : ''} ${selected === key.toUpperCase() && question.correct_answer !== key.toUpperCase() ? 'is-wrong' : ''}`} onClick={() => advance('answer', key.toUpperCase())}><span className="skillset-option-letter">{key.toUpperCase()}</span><span>{question[`option_${key}`]}</span>{selected && question.correct_answer === key.toUpperCase() && <strong className="skillset-option-state">✓ Correct</strong>}{selected === key.toUpperCase() && question.correct_answer !== key.toUpperCase() && <strong className="skillset-option-state">✕ Your answer</strong>}</button>)}
         {selected && <div className={`skillset-feedback ${selected === question.correct_answer ? 'is-correct' : 'is-wrong'}`} role="status"><strong>{selected === question.correct_answer ? 'Correct answer!' : `Not quite. The answer is ${question.correct_answer}.`}</strong>{question.explanation && <span>{question.explanation}</span>}</div>}
       </fieldset>}
       {stream.can_end && <button className="skillset-action" type="button" disabled={busy} onClick={() => advance('end')}>End Challenge</button>}
-      {stream.can_finish_retry && <button className="skillset-action" type="button" disabled={busy} onClick={() => advance('finish_retry')}>Finish Second Chance</button>}
       {selected && !stream.can_end && !stream.can_finish_retry && <button className="skillset-action" type="button" disabled={busy || locked} onClick={() => advance('next')}>{locked ? 'Practice locked' : 'Next question'}</button>}
-      {!question && stream.phase === 'primary' && !locked && <button className="skillset-action" type="button" disabled={busy} onClick={start}>Continue Practice</button>}
-    </> : <div className="skillset-grid">{(providedLoading ?? loading) ? <p>Loading practice...</p> : quizzes.length ? <article className="skillset-item"><h3>Practice Your Skillset</h3><p>Answer questions at your own pace.</p>{progress?.started && <div className="skillset-progress-counts" role="status"><strong>{progress.correct_count} Correct</strong><strong>{progress.wrong_count} Wrong</strong></div>}{lockNotice}<button className="skillset-action" type="button" disabled={busy || locked} onClick={start}>{locked ? 'Practice locked' : busy ? 'Loading...' : progress?.completed ? 'View Result' : progress?.started ? 'Continue Practice' : 'Start Practice'}</button></article> : <p>No skillset questions published yet.</p>}</div>}
+      {!question && stream.phase === 'primary' && !locked && <button className="skillset-action" type="button" disabled={busy} onClick={() => start(selectedLevel)}>Continue Practice</button>}
+    </> : <div className="skillset-grid">{loading ? <p>Loading practice...</p> : quizzes.length ? quizzes.map(level => {
+      const levelLocked = level.status === 'locked' && (!level.unlock_at || new Date(level.unlock_at).getTime() > now)
+      return <article className={`skillset-item ${levelLocked ? 'is-locked' : ''}`} key={level.id} style={{ '--level-index': (level.id - 1) % 10 }}>
+        <div className="skillset-item-top"><span className="skillset-level-icon">{levelLocked ? <LockKeyhole size={22} /> : level.completed ? <Trophy size={22} /> : <Zap size={22} />}</span><span className="skillset-level-state">{levelLocked ? 'Locked' : level.completed ? 'Completed' : 'Ready'}</span></div>
+        <h3>{level.title}</h3><p>30 questions · {level.attempts || 0} attempts</p>
+        <div className="skillset-level-stars" aria-label={`${level.best_stars || 0} out of 3 stars`}>{'★'.repeat(level.best_stars || 0)}{'☆'.repeat(3 - (level.best_stars || 0))}</div>
+        <div className="skillset-meter" role="progressbar" aria-label={`${level.title} progress`} aria-valuenow={Math.min(30, (level.correct_count || 0) + (level.wrong_count || 0))} aria-valuemin={0} aria-valuemax={30}><span style={{ width: `${Math.min(100, ((level.correct_count || 0) + (level.wrong_count || 0)) / 30 * 100)}%` }} /></div>
+        <span className="skillset-level-count">{Math.min(30, (level.correct_count || 0) + (level.wrong_count || 0))}/30 answered</span>
+        {levelLocked && <div className="skillset-energy is-compact" role="status"><div className="skillset-energy-icon">{level.unlock_at ? <Zap size={19} aria-hidden="true" /> : <LockKeyhole size={19} aria-hidden="true" />}</div><div className="skillset-energy-content"><strong>{level.unlock_at ? 'Energy recharging' : 'Level locked'}</strong><small>{level.unlock_at ? `${practiceTimeLeft(level.unlock_at, now)} until Level ${level.id}` : 'Earn 1 star in the previous level'}</small>{level.unlock_at && <SkillsetEnergyGauge unlockAt={level.unlock_at} now={now} />}</div></div>}
+        <button className="skillset-action" type="button" disabled={busy || levelLocked} onClick={() => start(level.id)}>{levelLocked ? <LockKeyhole size={16} /> : level.completed ? <Trophy size={16} /> : level.started ? <RotateCcw size={16} /> : <Zap size={16} />}{levelLocked ? 'Locked' : level.completed ? 'View Result' : level.started ? 'Continue Level' : 'Start Level'}</button>
+      </article>
+    }) : <p>No complete 30-question skillset level is available yet.</p>}{maxLevelGroup > 1 && <div style={{ display: 'flex', gap: 10 }}><button className="skillset-action is-secondary" type="button" disabled={levelGroup <= 1} onClick={() => loadLevels(levelGroup - 1)}>Previous 10</button><button className="skillset-action is-secondary" type="button" disabled={levelGroup >= maxLevelGroup} onClick={() => loadLevels(levelGroup + 1)}>Next 10</button></div>}</div>}
   </section>
 }
 

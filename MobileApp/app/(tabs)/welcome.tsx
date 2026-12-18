@@ -11,7 +11,7 @@ import {
   resolveMediaUrl,
   submitReferral,
 } from "@/services/api";
-import api, { API_BASE_URL } from "@/services/api";
+import api, { API_BASE_URL, getApiErrorMessage } from "@/services/api";
 import axios from "axios";
 import { unregisterPublicPushNotifications, unregisterStudentPushNotifications } from "@/services/pushNotifications";
 import { practiceTimeLeft } from "@/services/practiceLimit";
@@ -338,6 +338,7 @@ export default function WelcomeScreen() {
   const [birthdayWish, setBirthdayWish] = useState<BirthdayWish | null>(null);
   const [isJoiningDay, setIsJoiningDay] = useState(false);
   const [studentFirstName, setStudentFirstName] = useState("Student");
+  const [learnerKey, setLearnerKey] = useState("");
   const [issuedCertificate, setIssuedCertificate] = useState<CertificateNotice | null>(null);
   const [drawerProfilePhoto, setDrawerProfilePhoto] = useState("");
   const drawerSwipeResponder = useMemo(
@@ -387,6 +388,20 @@ export default function WelcomeScreen() {
       loadSession();
     }, [])
   );
+
+  useFocusEffect(useCallback(() => {
+    if (activeModule !== "home") return;
+    let active = true;
+    const refreshOffers = async () => {
+      try {
+        const response = await api.get("course-offers/", { params: { _: Date.now() } });
+        if (active) setCourseOffers(Array.isArray(response.data?.results) ? response.data.results : Array.isArray(response.data) ? response.data : []);
+      } catch { if (active) setCourseOffers([]); }
+    };
+    refreshOffers();
+    const timer = setInterval(refreshOffers, 10000);
+    return () => { active = false; clearInterval(timer); };
+  }, [activeModule]));
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -520,6 +535,11 @@ export default function WelcomeScreen() {
 
   const loadSession = async () => {
     const token = await AsyncStorage.getItem("access_token");
+    const studentPk = token ? await AsyncStorage.getItem("student_pk") : null;
+    const guestRaw = token ? null : await AsyncStorage.getItem("guest_session");
+    let guestUsername = "";
+    try { guestUsername = guestRaw ? String(JSON.parse(guestRaw)?.username || "") : ""; } catch { guestUsername = ""; }
+    setLearnerKey(token ? `student:${studentPk || token}` : `public:${guestUsername}`);
     setIsPrivateUser(!!token);
     if (!token) {
       setLoginRating(null);
@@ -637,6 +657,7 @@ export default function WelcomeScreen() {
       "session_paused",
     ]);
     setIsPrivateUser(false);
+    setLearnerKey("");
     setActiveModule("home");
     router.replace("/loginform" as any);
   };
@@ -753,6 +774,8 @@ export default function WelcomeScreen() {
 
         {activeModule === "home" ? (
           <HomeContent
+            key={learnerKey}
+            learnerKey={learnerKey}
             news={news}
             newsError={errorMsg}
             activeNewsIndex={activeNewsIndex}
@@ -853,6 +876,7 @@ function WelcomeWeeklyRating({
 }
 
 function HomeContent({
+  learnerKey,
   news,
   newsError,
   activeNewsIndex,
@@ -867,6 +891,7 @@ function HomeContent({
   studentFirstName,
   issuedCertificate,
 }: {
+  learnerKey: string;
   news: NewsItem[];
   newsError: string;
   activeNewsIndex: number;
@@ -887,8 +912,7 @@ function HomeContent({
   const headline = news[activeNewsIndex] || news[0];
   const upcomingEvents = calendarEvents
     .filter((event) => event.event_date >= new Date().toISOString().slice(0, 10))
-    .sort((a, b) => `${a.event_date}T${a.event_time}`.localeCompare(`${b.event_date}T${b.event_time}`))
-    .slice(0, 4);
+    .sort((a, b) => `${a.event_date}T${a.event_time}`.localeCompare(`${b.event_date}T${b.event_time}`));
   const eventScrollRef = useRef<ScrollView>(null);
   const [eventIndex, setEventIndex] = useState(0);
   const [showAllCourses, setShowAllCourses] = useState(false);
@@ -896,20 +920,22 @@ function HomeContent({
   const heroSlideAnim = useRef(new Animated.Value(1)).current;
   const certificateEntrance = useRef(new Animated.Value(0)).current;
   const [heroSlideIndex, setHeroSlideIndex] = useState(0);
+  const [heroSlideHeld, setHeroSlideHeld] = useState(false);
   const [interestedOfferIds, setInterestedOfferIds] = useState<number[]>([]);
   const [interestPending, setInterestPending] = useState(false);
   const offerIdsKey = courseOffers.map(offer => offer.id).join(",");
   useEffect(() => {
-    if (!offerIdsKey) return;
+    setInterestedOfferIds([]);
+    if (!offerIdsKey || !learnerKey || learnerKey === "public:") return;
     let active = true;
     const load = async () => {
       const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null");
-      const response = await api.get("course-offers/interests/", { params: guest?.public_session ? { public_session: guest.public_session } : {} });
+      const response = await api.get("course-offers/interests/", { params: { ...(guest?.public_session ? { public_session: guest.public_session } : {}), _: Date.now() } });
       if (active) setInterestedOfferIds(response.data.offer_ids || []);
     };
     load().catch(() => {});
     return () => { active = false; };
-  }, [offerIdsKey]);
+  }, [offerIdsKey, learnerKey]);
   const expressOfferInterest = async (offerId: number) => {
     if (interestPending || interestedOfferIds.includes(offerId)) return;
     setInterestPending(true);
@@ -918,8 +944,8 @@ function HomeContent({
       await api.post(`course-offers/${offerId}/interest/`, guest?.public_session ? { public_session: guest.public_session } : {});
       setInterestedOfferIds(ids => [...ids, offerId]);
       Alert.alert("Interest sent", "Thank you! Our counselor will contact you soon.");
-    } catch {
-      Alert.alert("Could not send interest", "Please sign in and try again.");
+    } catch (error) {
+      Alert.alert("Could not send interest", getApiErrorMessage(error, "Please try again."));
     } finally { setInterestPending(false); }
   };
   useEffect(() => {
@@ -972,6 +998,10 @@ function HomeContent({
 
   useEffect(() => {
     setHeroSlideIndex(0);
+  }, [heroSlides.length]);
+
+  useEffect(() => {
+    if (heroSlideHeld || heroSlides.length <= 1) return;
     const timer = setInterval(() => {
       heroSlideAnim.stopAnimation();
       heroSlideAnim.setValue(0);
@@ -982,7 +1012,7 @@ function HomeContent({
       clearInterval(timer);
       heroSlideAnim.stopAnimation();
     };
-  }, [heroSlideAnim, heroSlides.length]);
+  }, [heroSlideAnim, heroSlides.length, heroSlideHeld]);
 
   useEffect(() => {
     const entrance = Animated.timing(heroSlideAnim, {
@@ -1023,11 +1053,11 @@ function HomeContent({
       ) : birthdayWish?.is_birthday ? (
         <WelcomeBirthdayHero studentName={birthdayWish.student_name || "Student"} />
       ) : (
-      <View style={[styles.hero, isDarkTheme && styles.heroDark]}>
+      <View style={[styles.hero, isDarkTheme && styles.heroDark]} onTouchStart={() => setHeroSlideHeld(true)} onTouchEnd={() => setHeroSlideHeld(false)} onTouchCancel={() => setHeroSlideHeld(false)}>
         <Animated.View style={[styles.heroSlide, heroSlideMotion]}>
         {activeHeroSlide.courseOffer ? (
           <View style={styles.heroOfferSlide}>
-            <View style={styles.heroOfferTop}><View style={[styles.heroKickerPill, { backgroundColor: activeHeroSlide.softColor }]}><Ionicons name="school-outline" size={13} color={activeHeroSlide.color} /><ThemedText style={[styles.heroKickerText, { color: activeHeroSlide.color }]}>COURSE OFFER</ThemedText></View><View style={styles.heroOfferLogoPanel}><Image source={require("../../assets/images/iie-offer-logo.png")} style={styles.heroOfferLogo} resizeMode="contain" /></View></View>
+            <View style={styles.heroOfferTop}><View style={[styles.heroKickerPill, { backgroundColor: activeHeroSlide.softColor }]}><Ionicons name="school-outline" size={13} color={activeHeroSlide.color} /><ThemedText style={[styles.heroKickerText, { color: activeHeroSlide.color }]}>COURSE OFFER</ThemedText></View><Image source={require("../../assets/images/iie-offer-logo.png")} style={styles.heroOfferLogo} resizeMode="contain" /></View>
             <ThemedText style={styles.heroOfferTitle} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.8}>{activeHeroSlide.title}</ThemedText>
             <ThemedText style={styles.heroOfferDescription} numberOfLines={4} adjustsFontSizeToFit minimumFontScale={0.85}>{activeHeroSlide.subtitle}</ThemedText>
             <View style={[styles.heroOfferLine, { backgroundColor: activeHeroSlide.color }]} />
@@ -3305,8 +3335,7 @@ const styles = StyleSheet.create({
   heroSocialSlide: { flex: 1, justifyContent: "center", gap: 8 },
   heroOfferSlide: { flex: 1, justifyContent: "center", paddingHorizontal: 4, paddingVertical: 4 },
   heroOfferTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", minHeight: 48 },
-  heroOfferLogoPanel: { width: 94, height: 48, borderRadius: 5, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center", padding: 5 },
-  heroOfferLogo: { width: 84, height: 38 },
+  heroOfferLogo: { width: 72, height: 36, tintColor: "#FFFFFF" },
   heroOfferTitle: { color: "#FFFFFF", fontSize: 25, lineHeight: 28, fontWeight: "900", marginTop: 5 },
   heroOfferDescription: { color: "#E9E2F7", fontSize: 14, lineHeight: 18, fontWeight: "700", marginTop: 5 },
   heroOfferLine: { width: 92, height: 4, borderRadius: 3, marginTop: 8 },

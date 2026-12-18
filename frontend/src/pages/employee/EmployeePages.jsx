@@ -6060,25 +6060,6 @@ export function UploadQuiz() {
             <div className="employee-fg"><label className="employee-label">Quiz Title *</label><input className="employee-input" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} required /></div>
             <div className="employee-fg"><label className="employee-label">Description</label><textarea className="employee-input" rows={2} value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} /></div>
             {isAdminQuiz && <p className="employee-hint">Uploaded CSV questions are immediately available to all students and public users. Additional files join the same continuous Practice Your Skillset stream.</p>}
-            {!isAdminQuiz && <div className="employee-fg"><label className="employee-label">Quiz Audience *</label>
-              <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginTop: 8 }}>
-                {[['students', 'All Students'], ['public_users', 'Public Users']].map(([value, label]) => (
-                  <label key={value} style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={form.audience === value || form.audience === 'both'}
-                      onChange={e => {
-                        const checked = e.target.checked
-                        const hasStudents = value === 'students' ? checked : form.audience === 'students' || form.audience === 'both'
-                        const hasPublic = value === 'public_users' ? checked : form.audience === 'public_users' || form.audience === 'both'
-                        setForm({ ...form, audience: hasStudents && hasPublic ? 'both' : hasStudents ? 'students' : hasPublic ? 'public_users' : '' })
-                      }}
-                    />
-                    {label}
-                  </label>
-                ))}
-              </div>
-            </div>}
             <div className="employee-row-grid-2">
               {!isAdminQuiz && <div className="employee-fg"><label className="employee-label">Duration (minutes)</label><input type="number" className="employee-input" value={form.duration_minutes} onChange={e => setForm({ ...form, duration_minutes: parseInt(e.target.value) })} /></div>}
               {!isAdminQuiz && <div className="employee-fg"><label className="employee-label">Passing Marks (%)</label><input type="number" className="employee-input" value={form.passing_marks} onChange={e => setForm({ ...form, passing_marks: parseInt(e.target.value) })} /></div>}
@@ -6103,6 +6084,7 @@ export function ManageQuizzes() {
   const [assignQuiz, setAssignQuiz] = useState(null)
   const [selectedBatchIds, setSelectedBatchIds] = useState([])
   const [assigning, setAssigning] = useState(false)
+  const [hoveredQuizBatchId, setHoveredQuizBatchId] = useState(null)
   const [loading, setLoading] = useState(true)
   const [detailQuiz, setDetailQuiz] = useState(null)
   const [quizSearch, setQuizSearch] = useState('')
@@ -6151,7 +6133,7 @@ export function ManageQuizzes() {
   const openBatchAssignment = (quiz) => {
     setAssignQuiz(quiz)
     setBatchSchedules(Object.fromEntries(Object.entries(quiz.batch_schedules || {}).map(([id,s]) => [id,{test_date:s.test_date,duration_minutes:s.duration_minutes || (s.end_time && s.start_time && (Date.parse('2000-01-01T'+s.end_time)-Date.parse('2000-01-01T'+s.start_time))/60000) || quiz.duration_minutes || 30}])))
-    setSelectedBatchIds((quiz.assigned_batch_details || []).map(batch => String(batch.id)))
+    setSelectedBatchIds([])
   }
 
   const toggleBatchSelection = (batchId) => {
@@ -6163,20 +6145,15 @@ export function ManageQuizzes() {
   }
 
   const saveBatchAssignment = async () => {
-    const previousSchedules = assignQuiz?.batch_schedules || {}
-    const changedIds = selectedBatchIds.filter(id => {
-      const previous = previousSchedules[id]
-      if (!previous) return true
-      const previousDuration = previous.duration_minutes ||
-        (previous.end_time && previous.start_time && (Date.parse(`2000-01-01T${previous.end_time}`) - Date.parse(`2000-01-01T${previous.start_time}`)) / 60000) ||
-        assignQuiz.duration_minutes || 30
-      return batchSchedules[id]?.test_date !== previous.test_date || Number(batchSchedules[id]?.duration_minutes) !== Number(previousDuration)
-    })
-    if (changedIds.some(id => !batchSchedules[id]?.test_date || !(Number(batchSchedules[id]?.duration_minutes) > 0))) {
+    if (!selectedBatchIds.length) {
+      toast.error('Select a new batch to assign')
+      return
+    }
+    if (selectedBatchIds.some(id => !batchSchedules[id]?.test_date || !(Number(batchSchedules[id]?.duration_minutes) > 0))) {
       toast.error('Choose a date and duration for every newly selected batch')
       return
     }
-    if (changedIds.some(id => batchSchedules[id].test_date < toLocalDateInputValue(new Date()))) {
+    if (selectedBatchIds.some(id => batchSchedules[id].test_date < toLocalDateInputValue(new Date()))) {
       toast.error('Choose today or a future date for new quiz assignments')
       return
     }
@@ -6327,17 +6304,21 @@ export function ManageQuizzes() {
           <div style={{ display: 'grid', gap: 10, maxHeight: 360, overflowY: 'auto' }}>
             {batches.map(batch => {
               const batchId = String(batch.id)
+              const alreadyAssigned = (assignQuiz.assigned_batch_details || []).some(item => String(item.id) === batchId)
               const checked = selectedBatchIds.includes(batchId)
               return (
-                <div key={batch.id} style={{ padding: 12, border: `1px solid ${checked ? T.amber : T.border}`, borderRadius: 8 }}>
+                <div key={batch.id} onMouseEnter={() => setHoveredQuizBatchId(batchId)} onMouseLeave={() => setHoveredQuizBatchId(null)} style={{ padding: 12, border: `1px solid ${checked ? T.amber : T.border}`, borderRadius: 8 }}>
                 <label style={{display:'flex', alignItems:'center',gap:10}} title={batchSchedules[batchId]?.test_date || ''}>
-                  <input type="checkbox" checked={checked} onChange={() => toggleBatchSelection(batch.id)} />
+                  <input type="checkbox" checked={alreadyAssigned || checked} disabled={alreadyAssigned} onChange={() => toggleBatchSelection(batch.id)} />
                   <span style={{ fontWeight: 700 }}>{batch.batch_code || batch.batch_number}</span>
                   <span className="employee-hint">{batch.course_name_display || ''}</span>
+                  {alreadyAssigned && <span className="employee-hint">Assigned</span>}
                 </label>
-                {checked && <div style={{ display: 'grid', gap: 8, marginTop: 12 }}>
+                {(alreadyAssigned || checked) && hoveredQuizBatchId === batchId && <div style={{ display: 'grid', gap: 8, marginTop: 12 }}>
+                  {alreadyAssigned ? <small>{batchSchedules[batchId]?.test_date ? `${batchSchedules[batchId].test_date} - ${batchSchedules[batchId].duration_minutes} minutes` : 'Previously assigned'}</small> : <>
                   {[['test_date','Date','date'],['duration_minutes','Duration (minutes)','number']].map(([key,label,type]) => <label key={key} className="employee-label">{label}<input className="employee-input" type={type} min={type==='number'?1:toLocalDateInputValue(new Date())} max={type==='number'?2880:undefined} value={batchSchedules[batchId]?.[key] ?? ''} onChange={e => setBatchSchedules(prev=>({...prev,[batchId]:{...prev[batchId],[key]:e.target.value}}))}/></label>)}
                   <small>This quiz expires 48 hours after assignment or the selected date begins, whichever is later. The timer starts when the student begins the quiz.</small>
+                  </>}
                 </div>}
                 </div>
               )

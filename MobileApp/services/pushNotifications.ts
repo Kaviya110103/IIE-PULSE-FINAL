@@ -116,26 +116,41 @@ export async function unregisterStudentPushNotifications() {
 export function subscribeToStudentPushTaps(onRoute: (route: string) => void) {
   let disposed = false;
   let removeListener: (() => void) | undefined;
+  const handled = new Set<string>();
   void loadNotifications().then(notifications => {
     if (!notifications || disposed) return;
     const open = (response: NotificationResponse) => {
-    const route = response.notification.request.content.data?.route;
+    const notificationId = response.notification.request.identifier;
+    if (handled.has(notificationId)) return;
+    const data = response.notification.request.content.data;
+    const route = data?.route;
     const allowedRoutes = new Set([
       "/announcement", "/studentdesk", "/feestatus", "/leavehistory",
-      "/quizzes", "/challenge", "/welcome",
-      "/dashboard",
+      "/quizzes", "/challenge", "/welcome", "/materials",
+      "/dashboard", "/home", "/support", "/course-documents",
     ]);
     if (typeof route !== "string" || !allowedRoutes.has(route)) return;
-    const feeId = response.notification.request.content.data?.feeId;
+    handled.add(notificationId);
+    const feeId = data?.feeId;
     const numericFeeId = Number(feeId);
     if (route === "/feestatus" && Number.isSafeInteger(numericFeeId) && numericFeeId > 0) {
       onRoute(`/feestatus?bill=1&feeId=${numericFeeId}`);
     } else if (route === "/welcome") {
-      const module = response.notification.request.content.data?.module;
-      onRoute(module === "calendar" || module === "gallery" || module === "practice" ? `/welcome?module=${module}` : route);
+      const module = data?.module;
+      const allowedModules = new Set(["calendar", "gallery", "awards", "practice", "news", "announcement"]);
+      if (typeof module === "string" && allowedModules.has(module)) {
+        const params = new URLSearchParams({ module });
+        const itemId = Number(data?.itemId);
+        if (Number.isSafeInteger(itemId) && itemId > 0) params.set("itemId", String(itemId));
+        if (module === "gallery" && (data?.mediaType === "photo" || data?.mediaType === "video")) params.set("mediaType", data.mediaType);
+        onRoute(`/welcome?${params.toString()}`);
+      } else onRoute(route);
+    } else if (route === "/course-documents") {
+      onRoute("/course-documents?mode=certificates");
     } else {
       onRoute(route);
     }
+    void notifications.clearLastNotificationResponseAsync().catch(() => {});
     };
     const listener = notifications.addNotificationResponseReceivedListener(open);
     removeListener = () => listener.remove();
