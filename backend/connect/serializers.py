@@ -54,6 +54,11 @@ class CourseSerializer(serializers.ModelSerializer):
 class GalleryItemSerializer(serializers.ModelSerializer):
     uploaded_by_name = serializers.CharField(source='uploaded_by.username', read_only=True)
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['title'] = instance.folder_name if instance.folder_name and instance.folder_name != 'General' else 'Gallery photo'
+        return data
+
     class Meta:
         model = GalleryItem
         fields = '__all__'
@@ -90,6 +95,11 @@ class CourseOfferSerializer(serializers.ModelSerializer):
 
 class VlogItemSerializer(serializers.ModelSerializer):
     uploaded_by_name = serializers.CharField(source='uploaded_by.username', read_only=True)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['title'] = instance.folder_name if instance.folder_name and instance.folder_name != 'General' else 'Gallery video'
+        return data
 
     class Meta:
         model = VlogItem

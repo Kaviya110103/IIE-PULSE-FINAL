@@ -5,7 +5,7 @@ import { registerPublicPushNotifications, registerStudentPushNotifications } fro
 import { showLoginWelcomeNotification } from "@/services/loginWelcomeNotification";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Ionicons } from "@expo/vector-icons";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import {
   Animated,
@@ -24,7 +24,8 @@ const appLogo = require("../../assets/images/icon.png");
 
 export default function LoginForm() {
   const router = useRouter();
-  const [showSplash, setShowSplash] = useState(true);
+  const { fromWalkthrough } = useLocalSearchParams<{ fromWalkthrough?: string }>();
+  const [showSplash, setShowSplash] = useState(fromWalkthrough !== "1");
   const [loginId, setLoginId] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);

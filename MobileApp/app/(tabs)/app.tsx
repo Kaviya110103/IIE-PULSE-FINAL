@@ -4,6 +4,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Animated,
   Alert,
   BackHandler,
   Linking,
@@ -17,8 +18,8 @@ import {
 import * as DocumentPicker from "expo-document-picker";
 import { Ionicons } from "@expo/vector-icons";
 import api from "@/services/api";
-import { showJoinIIEPrompt } from "@/services/joinIIE";
-import { PRACTICE_LOCK_MESSAGE, practiceIsLocked, practiceTimeLeft } from "@/services/practiceLimit";
+import { practiceIsLocked, practiceTimeLeft } from "@/services/practiceLimit";
+import { SkillsetEnergyGauge } from "@/components/skillset-energy-gauge";
 
 type QuizQuestion = {
   id: number;
@@ -82,6 +83,7 @@ type StreamState = {
   final_percentage: number; phase: "primary" | "retry" | "completed";
   can_end: boolean; can_finish_retry: boolean; has_retry: boolean;
   locked: boolean; unlock_at: string | null; questions_remaining: number | null;
+  stars: number; can_retake: boolean;
 };
 type StreamReview = {
   question_text: string; option_a: string; option_b: string; option_c: string; option_d: string;
@@ -90,6 +92,8 @@ type StreamReview = {
 type StreamResult = { results: StreamReview[]; next_page: number | null };
 
 function PracticeStreamScreen() {
+  const { quizId } = useLocalSearchParams<{ quizId?: string }>();
+  const day = Number(quizId) || 1;
   const isDark = useColorScheme() === "dark";
   const colors = isDark ? {
     page: "#111713", surface: "#1D2921", option: "#28342B", review: "#202329",
@@ -110,12 +114,21 @@ function PracticeStreamScreen() {
   const [resultLoading, setResultLoading] = useState(false);
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now());
+  const [starCelebration, setStarCelebration] = useState(0);
+  const starMotion = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (!starCelebration) return;
+    starMotion.setValue(0);
+    const animation = Animated.timing(starMotion, { toValue: 1, duration: 5000, useNativeDriver: true });
+    animation.start(({ finished }) => { if (finished) setStarCelebration(0); });
+    return () => animation.stop();
+  }, [starCelebration, starMotion]);
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
   const loadResult = async (page = 1) => {
     setResultLoading(true);
     try {
       const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null");
-      const response = await api.get("/quiz/practice/result/", { params: { page, ...(guest?.public_session ? { public_session: guest.public_session } : {}) } });
+      const response = await api.get("/quiz/practice/result/", { params: { page, day, ...(guest?.public_session ? { public_session: guest.public_session } : {}) } });
       setResult(current => page > 1 && current
         ? { ...response.data, results: [...current.results, ...response.data.results] }
         : response.data);
@@ -127,7 +140,7 @@ function PracticeStreamScreen() {
     (async () => {
       try {
         const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null");
-        const response = await api.get("/quiz/practice/stream/", { params: guest?.public_session ? { public_session: guest.public_session } : {} });
+        const response = await api.get("/quiz/practice/stream/", { params: { day, ...(guest?.public_session ? { public_session: guest.public_session } : {}) } });
         if (mounted) {
           setState(response.data);
           if (response.data.phase === "completed") loadResult();
@@ -138,48 +151,54 @@ function PracticeStreamScreen() {
     })();
     return () => { mounted = false; };
   }, []);
-  const advance = async (action: "answer" | "next" | "end" | "retry" | "finish_retry", answer?: string) => {
+  const advance = async (action: "answer" | "next" | "end" | "retake", answer?: string) => {
     if (busy) return;
     setBusy(true);
     try {
       const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null");
-      const response = await api.post("/quiz/practice/stream/", { action, ...(answer ? { answer } : {}), ...(guest?.public_session ? { public_session: guest.public_session } : {}) });
+      const response = await api.post("/quiz/practice/stream/", { day, action, ...(answer ? { answer } : {}), ...(guest?.public_session ? { public_session: guest.public_session } : {}) });
+      if (action === "answer") {
+        const earnedStars = (count: number) => count >= 30 ? 3 : count >= 22 ? 2 : count >= 15 ? 1 : 0;
+        const newStars = earnedStars(response.data.correct_count || 0);
+        if (newStars > earnedStars(state?.correct_count || 0)) setStarCelebration(newStars);
+      }
       setState(response.data);
       if (response.data.phase === "completed") loadResult();
-      if (action === "retry") setResult(null);
+      if (action === "retake") setResult(null);
       setError("");
     } catch (err: any) { setError(err?.response?.data?.error || "Could not save your answer."); }
     finally { setBusy(false); }
   };
   const question = state?.question;
   const selected = question?.selected_answer;
-  const locked = state?.phase === "primary" && practiceIsLocked(state, now);
+  const locked = state?.phase === "primary" && !state.can_end && practiceIsLocked(state, now);
   const questionNumber = state?.phase === "retry"
     ? (state.retry_correct_count || 0) + (state.retry_wrong_count || 0) + (selected ? 0 : 1)
     : (state?.correct_count || 0) + (state?.wrong_count || 0) + (selected ? 0 : 1);
-  return <ScrollView style={{ flex: 1, backgroundColor: colors.page }} contentContainerStyle={{ padding: 20, gap: 18, paddingBottom: 48 }}>
-    <TouchableOpacity onPress={() => router.back()}><Text style={{ color: colors.link, fontSize: 16 }}>Back to Skillset</Text></TouchableOpacity>
-    <Text style={{ color: colors.text, fontSize: 25, fontWeight: "700" }}>{state?.phase === "completed" ? "Challenge Result" : state?.phase === "retry" ? "Second Chance" : "Practice Your Skillset"}</Text>
+  return <View style={{ flex: 1 }}><ScrollView style={{ flex: 1, backgroundColor: colors.page }} contentContainerStyle={{ padding: 20, gap: 18, paddingBottom: 48 }}>
+    <TouchableOpacity onPress={() => router.replace({ pathname: "/(tabs)/welcome", params: { module: "practice" } })}><Text style={{ color: colors.link, fontSize: 16 }}>Back to Skillset</Text></TouchableOpacity>
+    <Text style={{ color: colors.text, fontSize: 25, fontWeight: "700" }}>{state?.phase === "completed" ? `Level ${day} Result` : `Level ${day} Skillset`}</Text>
     {state && <View style={{ flexDirection: "row", gap: 12 }}><View style={{ flex: 1, padding: 13, backgroundColor: colors.goodBg, borderRadius: 6, borderWidth: 1, borderColor: colors.goodBorder }}><Text style={{ color: colors.good, fontWeight: "800" }}>{state.correct_count} Correct</Text></View><View style={{ flex: 1, padding: 13, backgroundColor: colors.badBg, borderRadius: 6, borderWidth: 1, borderColor: colors.badBorder }}><Text style={{ color: colors.bad, fontWeight: "800" }}>{state.wrong_count} Wrong</Text></View></View>}
-    {locked && state?.unlock_at && <View style={{ padding: 16, borderRadius: 6, borderWidth: 1, borderColor: "#BA965D", backgroundColor: colors.warningBg, gap: 8 }}><Text style={{ color: colors.warning, fontWeight: "800" }}>Practice paused · {practiceTimeLeft(state.unlock_at, now)} remaining</Text><Text style={{ color: colors.warningText }}>{PRACTICE_LOCK_MESSAGE}</Text><TouchableOpacity onPress={() => showJoinIIEPrompt()} style={{ alignSelf: "flex-start", paddingVertical: 9, paddingHorizontal: 14, borderRadius: 5, backgroundColor: "#80664A" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Join IIE</Text></TouchableOpacity></View>}
+    {state && <View style={{ gap: 8 }}><View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}><Text style={{ color: colors.muted, fontSize: 13, fontWeight: "700" }}>Level progress</Text><Text style={{ color: colors.accent, fontWeight: "800" }}>{Math.min(30, state.correct_count + state.wrong_count)}/30</Text></View><View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 30, now: Math.min(30, state.correct_count + state.wrong_count) }} style={{ height: 10, borderRadius: 5, backgroundColor: colors.border, overflow: "hidden" }}><View style={{ width: `${Math.min(100, (state.correct_count + state.wrong_count) / 30 * 100)}%`, height: "100%", backgroundColor: colors.good }} /></View><Text style={{ color: "#B77917", fontSize: 23, fontWeight: "800" }}>{"★".repeat(state.correct_count >= 30 ? 3 : state.correct_count >= 22 ? 2 : state.correct_count >= 15 ? 1 : 0)}{"☆".repeat(state.correct_count >= 30 ? 0 : state.correct_count >= 22 ? 1 : state.correct_count >= 15 ? 2 : 3)}</Text></View>}
     {busy && !state && <ActivityIndicator color={colors.link} />}
     {!!error && <Text style={{ color: colors.bad }}>{error}</Text>}
     {state?.phase === "completed" && <View style={{ gap: 14 }}>
+      <Text style={{ color: colors.accent, fontSize: 25, fontWeight: "800" }}>{"★".repeat(state.stars || 0)}{"☆".repeat(3 - (state.stars || 0))}  {state.stars || 0}/3 Stars</Text>
       <Text style={{ color: colors.good, fontSize: 30, fontWeight: "700" }}>{state.final_percentage}%</Text>
-      <Text style={{ color: colors.muted }}>First round: {state.percentage}%{state.retry_correct_count ? ` · ${state.retry_correct_count} corrected on second chance` : ""}</Text>
-      {state.has_retry && <TouchableOpacity disabled={busy} onPress={() => advance("retry")} style={{ padding: 15, borderRadius: 8, backgroundColor: "#6533D7", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Retry Wrong Answers</Text></TouchableOpacity>}
+      <Text style={{ color: colors.muted }}>{state.correct_count} of 30 correct</Text>
+      {state.locked && state.unlock_at && Date.parse(state.unlock_at) > now && <View style={{ flexDirection: "row", alignItems: "center", gap: 12, padding: 16, borderRadius: 8, borderWidth: 1, borderColor: colors.warning, backgroundColor: colors.warningBg }}><Ionicons name="flash-outline" size={28} color={colors.warning} /><View style={{ flex: 1, gap: 4 }}><Text style={{ color: colors.warning, fontSize: 17, fontWeight: "900" }}>Your energy is low</Text><Text style={{ color: colors.warningText, fontWeight: "800" }}>Recharging in {practiceTimeLeft(state.unlock_at, now)}</Text><SkillsetEnergyGauge unlockAt={state.unlock_at} now={now} /><Text style={{ color: colors.warningText }}>Come back then to play Level {day + 1}!</Text></View></View>}
+      {state.can_retake && <TouchableOpacity disabled={busy} onPress={() => advance("retake")} style={{ padding: 15, borderRadius: 8, backgroundColor: "#6533D7", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Retake Level</Text></TouchableOpacity>}
       {resultLoading && !result && <ActivityIndicator color={colors.link} />}
       {result?.results.map((item, index) => <View key={`${item.question_text}-${index}`} style={{ padding: 16, borderRadius: 8, borderLeftWidth: 3, borderLeftColor: item.is_correct ? colors.goodBorder : colors.badBorder, borderTopWidth: 1, borderRightWidth: 1, borderBottomWidth: 1, borderColor: colors.border, backgroundColor: colors.review, gap: 6 }}>
         <Text style={{ color: colors.text, fontWeight: "700" }}>Question {index + 1}: {item.question_text}</Text>
         <Text style={{ color: item.is_correct ? colors.good : colors.bad }}>First answer: {item.selected_answer ? `${item.selected_answer}. ${item[`option_${item.selected_answer.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}` : "Earlier answer not recorded"}</Text>
-        {!!item.retry_selected && <Text style={{ color: item.retry_selected === item.correct_answer ? colors.good : colors.bad }}>Second chance: {item.retry_selected}. {item[`option_${item.retry_selected.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}</Text>}
         <Text style={{ color: colors.good }}>Correct answer: {item.correct_answer}. {item[`option_${item.correct_answer.toLowerCase()}` as "option_a" | "option_b" | "option_c" | "option_d"]}</Text>
         {!!item.explanation && <Text style={{ color: colors.muted }}>Explanation: {item.explanation}</Text>}
       </View>)}
       {result?.next_page && <TouchableOpacity disabled={resultLoading} onPress={() => loadResult(result.next_page!)} style={{ padding: 14, borderRadius: 8, borderWidth: 1, borderColor: colors.border, alignItems: "center" }}><Text style={{ color: colors.text }}>{resultLoading ? "Loading..." : "Load more results"}</Text></TouchableOpacity>}
     </View>}
     {question && <View style={{ gap: 14, padding: 18, borderRadius: 7, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
-      <Text style={{ color: colors.accent, fontSize: 14, fontWeight: "800", textTransform: "uppercase" }}>{state?.phase === "retry" ? "Second chance" : "Challenge"}  ·  Question {questionNumber}</Text>
+      <Text style={{ color: colors.accent, fontSize: 14, fontWeight: "800", textTransform: "uppercase" }}>Level {day}  ·  Question {questionNumber}</Text>
       <Text style={{ color: colors.text, fontSize: 20, fontWeight: "700", lineHeight: 29, marginBottom: 6 }}>{question.question_text}</Text>
       {(["A", "B", "C", "D"] as const).filter(key => question[`option_${key.toLowerCase()}` as keyof QuizQuestion]).map(key => {
         const correct = selected && key === question.correct_answer;
@@ -189,10 +208,15 @@ function PracticeStreamScreen() {
       {!!selected && <View style={{ padding: 16, borderRadius: 6, borderWidth: 1, borderColor: selected === question.correct_answer ? colors.goodBorder : colors.badBorder, backgroundColor: selected === question.correct_answer ? colors.goodBg : colors.badBg }}><Text style={{ color: selected === question.correct_answer ? colors.good : colors.bad, fontWeight: "800", fontSize: 17 }}>{selected === question.correct_answer ? "Correct answer!" : `Not quite. The answer is ${question.correct_answer}.`}</Text>{!!question.explanation && <Text style={{ color: colors.text, marginTop: 8, lineHeight: 21 }}>{question.explanation}</Text>}</View>}
     </View>}
     {state?.can_end && <TouchableOpacity disabled={busy} onPress={() => advance("end")} style={{ padding: 15, borderRadius: 8, backgroundColor: "#18815A", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>End Challenge</Text></TouchableOpacity>}
-    {state?.can_finish_retry && <TouchableOpacity disabled={busy} onPress={() => advance("finish_retry")} style={{ padding: 15, borderRadius: 8, backgroundColor: "#18815A", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Finish Second Chance</Text></TouchableOpacity>}
     {!!selected && !state?.can_end && !state?.can_finish_retry && <TouchableOpacity disabled={busy || !!locked} onPress={() => advance("next")} style={{ padding: 15, borderRadius: 8, backgroundColor: locked ? "#56524D" : "#6533D7", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>{locked ? "Practice locked" : "Next question"}</Text></TouchableOpacity>}
-    {state?.phase === "primary" && !question && !locked && <TouchableOpacity disabled={busy} onPress={async () => { try { const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null"); const response = await api.get("/quiz/practice/stream/", { params: guest?.public_session ? { public_session: guest.public_session } : {} }); setState(response.data); } catch { setError("Could not continue practice."); } }} style={{ padding: 15, borderRadius: 8, backgroundColor: "#6533D7", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Continue Practice</Text></TouchableOpacity>}
-  </ScrollView>;
+    {state?.phase === "primary" && !question && !locked && <TouchableOpacity disabled={busy} onPress={async () => { try { const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null"); const response = await api.get("/quiz/practice/stream/", { params: { day, ...(guest?.public_session ? { public_session: guest.public_session } : {}) } }); setState(response.data); } catch { setError("Could not continue practice."); } }} style={{ padding: 15, borderRadius: 8, backgroundColor: "#6533D7", alignItems: "center" }}><Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Continue Practice</Text></TouchableOpacity>}
+  </ScrollView>{!!starCelebration && <View pointerEvents="none" style={{ position: "absolute", inset: 0, alignItems: "center", justifyContent: "center" }}>
+    {Array.from({ length: 8 }, (_, index) => {
+      const angle = index * Math.PI / 4;
+      return <Animated.Text key={index} style={{ position: "absolute", color: "#F8C94D", fontSize: 27, opacity: starMotion.interpolate({ inputRange: [0, .08, .78, 1], outputRange: [0, 1, 1, 0] }), transform: [{ translateX: starMotion.interpolate({ inputRange: [0, 1], outputRange: [0, Math.cos(angle) * 145] }) }, { translateY: starMotion.interpolate({ inputRange: [0, 1], outputRange: [0, Math.sin(angle) * 160] }) }, { scale: starMotion.interpolate({ inputRange: [0, .2, 1], outputRange: [.3, 1.2, .8] }) }] }}>★</Animated.Text>;
+    })}
+    <Animated.View style={{ maxWidth: "88%", flexDirection: "row", alignItems: "center", gap: 10, padding: 20, borderRadius: 8, borderWidth: 1, borderColor: "#F8C94D", backgroundColor: "#17261D", opacity: starMotion.interpolate({ inputRange: [0, .08, .88, 1], outputRange: [0, 1, 1, 0] }), transform: [{ scale: starMotion.interpolate({ inputRange: [0, .12, 1], outputRange: [.65, 1, 1] }) }] }}><Text style={{ fontSize: 34, color: "#F8C94D" }}>★</Text><Text style={{ flexShrink: 1, color: "#FFF8E5", fontWeight: "800", fontSize: 19 }}>Congrats, you earned your {(["", "first", "second", "third"] as const)[starCelebration]} star!</Text></Animated.View>
+  </View>}</View>;
 }
 function AttemptScreen() {
   const { quizId, mode, assignmentId, timed } = useLocalSearchParams<{ quizId?: string; mode?: string; assignmentId?:string; timed?:string }>();

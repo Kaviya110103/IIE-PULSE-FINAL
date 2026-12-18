@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Modal, Pressable, ScrollView, Text, View, SafeAreaView } from 'react-native';
+import { Modal, Pressable, ScrollView, Text, View, SafeAreaView, useColorScheme } from 'react-native';
 import legal from '@/constants/legal.json';
 
 export default function RegistrationConsent({ onChange }: { onChange: (value: boolean) => void }) {
@@ -7,13 +7,14 @@ export default function RegistrationConsent({ onChange }: { onChange: (value: bo
   const [accepted, setAccepted] = useState({ privacy: false, terms: false });
   const [read, setRead] = useState(false);
   const titles = { privacy: 'Privacy Policy', terms: 'Terms & Conditions' };
-  return <View style={{ gap: 16, paddingVertical: 16 }}>
-    {(['privacy', 'terms'] as const).map(key => <View key={key} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+  const dark = useColorScheme() === 'dark';
+  return <View style={{ width: '100%', alignSelf: 'stretch', gap: 12, paddingVertical: 16 }}>
+    {(['privacy', 'terms'] as const).map(key => <View key={key} style={{ width: '100%', flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 52, paddingHorizontal: 12, backgroundColor: dark ? '#272434' : '#f4f3f8', borderRadius: 6 }}>
       <Pressable accessibilityRole="checkbox" accessibilityLabel={`Accept ${titles[key]}`} accessibilityState={{ checked: accepted[key] }} hitSlop={8} onPress={() => {
         if (accepted[key]) { setAccepted(prev => ({ ...prev, [key]: false })); onChange(false); }
         else { setRead(false); setPage(key); }
       }}><Text style={{ fontSize: 24, color: accepted[key] ? '#226844' : '#68736d' }}>{accepted[key] ? '\u2611' : '\u2610'}</Text></Pressable>
-      <Pressable accessibilityRole="link" onPress={() => { setRead(false); setPage(key); }} style={{ flex: 1 }}><Text style={{ color: accepted[key] ? '#226844' : '#175eaa', fontWeight: accepted[key] ? '700' : '400', textDecorationLine: 'underline' }}>{titles[key]}</Text></Pressable>
+      <Pressable accessibilityRole="link" onPress={() => { setRead(false); setPage(key); }} style={{ flex: 1, minWidth: 0, paddingVertical: 12 }}><Text style={{ color: dark ? '#ffffff' : '#171827', fontSize: 15, fontWeight: '600', flexShrink: 1 }}>I agree to the <Text style={{ color: dark ? '#c7a8ff' : '#5523d2', textDecorationLine: 'underline' }}>{titles[key]}</Text></Text></Pressable>
     </View>)}
     <Modal visible={page !== null} animationType="slide" onRequestClose={() => setPage(null)}>
       <SafeAreaView style={{ flex: 1, backgroundColor: '#fff' }}>

@@ -1561,12 +1561,8 @@ class StudentDashboardView(APIView):
             ).values_list('test_id', flat=True))
             tests_count = len(assigned_test_ids)
             quizzes_count = Quiz.objects.filter(
-                (
-                    Q(quiz_scope='staff_batch') &
-                    (Q(assigned_batches__in=content_batches) | Q(batch__in=content_batches))
-                ) |
-                Q(quiz_scope='admin_global', audience__in=['students', 'both'], external_source_key__isnull=True),
-                is_published=True,
+                Q(assigned_batches__in=content_batches) | Q(batch__in=content_batches),
+                quiz_scope='staff_batch', is_published=True,
             ).distinct().count()
         else:
             tests_count = 0
@@ -1973,7 +1969,7 @@ class GalleryItemListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         item = serializer.save(uploaded_by=self.request.user)
-        _notify_shared_content('New gallery photo', f'{item.title} was added to the gallery.', 'gallery', item.id, 'photo')
+        _notify_shared_content('New gallery photo', 'A new photo was added to the gallery.', 'gallery', item.id, 'photo')
 
 
 class GalleryItemDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -2056,9 +2052,13 @@ class CourseOfferDetailView(generics.RetrieveUpdateDestroyAPIView):
 def course_offer_interests(request):
     student, public_user, _ = _practice_learner(request)
     if not student and not public_user:
-        return Response({'offer_ids': []})
+        response = Response({'offer_ids': []})
+        response['Cache-Control'] = 'private, no-store'
+        return response
     lookup = {'student': student} if student else {'public_user': public_user}
-    return Response({'offer_ids': list(CourseOfferInterest.objects.filter(**lookup).values_list('offer_id', flat=True))})
+    response = Response({'offer_ids': list(CourseOfferInterest.objects.filter(**lookup).values_list('offer_id', flat=True))})
+    response['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @api_view(['POST'])
@@ -2106,7 +2106,7 @@ class VlogItemListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         item = serializer.save(uploaded_by=self.request.user)
-        _notify_shared_content('New gallery video', f'{item.title} was added to the gallery.', 'gallery', item.id, 'video')
+        _notify_shared_content('New gallery video', 'A new video was added to the gallery.', 'gallery', item.id, 'video')
 
 
 class VlogItemDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -2923,7 +2923,7 @@ def _clock_spec(student, kind, pk, assignment_id=None, *, at=None):
             assignments = assignments.filter(pk=assignment_id)
         windows = [(a.test_date, a.assigned_date, a.duration_minutes, f't:{a.pk}:{a.assigned_date.isoformat()}') for a in assignments if a.duration_minutes]
     else:
-        quiz = Quiz.objects.filter(pk=pk, is_published=True).first()
+        quiz = Quiz.objects.filter(pk=pk, quiz_scope='staff_batch', is_published=True).first()
         if not quiz:
             return None
         ids = {str(b.pk) for b in batches}
@@ -6722,12 +6722,8 @@ class QuizListView(generics.ListAPIView):
                     student = Students.objects.get(user=user)
                     batch_ids = [batch.id for batch in _student_current_content_batches(student)]
                     qs = Quiz.objects.filter(
-                        (
-                            Q(quiz_scope='staff_batch') &
-                            (Q(assigned_batches__id__in=batch_ids) | Q(batch_id__in=batch_ids))
-                        ) |
-                        Q(quiz_scope='admin_global', audience__in=['students', 'both'], external_source_key__isnull=True),
-                        is_published=True,
+                        Q(assigned_batches__id__in=batch_ids) | Q(batch_id__in=batch_ids),
+                        quiz_scope='staff_batch', is_published=True,
                     ).distinct().order_by('-created_at')
                 except Students.DoesNotExist:
                     return Quiz.objects.none()
@@ -7115,7 +7111,7 @@ def assign_quiz_to_batches(request, quiz_id):
 def take_quiz(request, quiz_id):
     try:
         student = Students.objects.get(user=request.user)
-        quiz = Quiz.objects.get(id=quiz_id)
+        quiz = Quiz.objects.get(id=quiz_id, quiz_scope='staff_batch')
     except (Students.DoesNotExist, Quiz.DoesNotExist):
         return Response({'error': 'Not found'}, status=404)
     now = timezone.now()
@@ -7124,13 +7120,8 @@ def take_quiz(request, quiz_id):
     student_batch_ids = [batch.id for batch in _student_current_content_batches(student)]
     has_access = (
         quiz.is_published and (
-            (quiz.quiz_scope == 'admin_global' and quiz.audience in ('students', 'both')) or
-            (
-                quiz.quiz_scope == 'staff_batch' and (
-                    quiz.batch_id in student_batch_ids or
-                    quiz.assigned_batches.filter(id__in=student_batch_ids).exists()
-                )
-            )
+            quiz.batch_id in student_batch_ids or
+            quiz.assigned_batches.filter(id__in=student_batch_ids).exists()
         )
     )
     if not has_access:
@@ -9560,13 +9551,11 @@ def _student_detail_payload(student):
     total_att = len(att_qs)
     present_att = len([a for a in att_qs if str(a.status).lower() == 'present'])
     test_qs = list(TestResult.objects.filter(student=student).select_related('test').order_by('-submitted_at'))
-    quiz_qs = list(QuizAttempt.objects.filter(student=student).select_related('quiz').order_by('-submitted_at'))
+    quiz_qs = list(QuizAttempt.objects.filter(student=student, quiz__quiz_scope='staff_batch').select_related('quiz').order_by('-submitted_at'))
     content_batches = _student_current_content_batches(student)
     assigned_quiz_qs = Quiz.objects.filter(
-        Q(quiz_scope='staff_batch', assigned_batches__in=content_batches) |
-        Q(quiz_scope='staff_batch', batch__in=content_batches) |
-        Q(quiz_scope='admin_global', audience__in=['students', 'both'], external_source_key__isnull=True),
-        is_published=True
+        Q(assigned_batches__in=content_batches) | Q(batch__in=content_batches),
+        quiz_scope='staff_batch', is_published=True
     ).distinct().prefetch_related('questions').order_by('-created_at') if content_batches else Quiz.objects.none()
     leave_qs = list(StudentLeaveApplication.objects.filter(student=student).order_by('-applied_at'))
     progress_qs = Student_Session_Progress.objects.filter(student=student)
@@ -10698,7 +10687,7 @@ def admin_branch_attendance(request):
                 test_qs = list(TestResult.objects.filter(student=student).select_related('test').order_by('-submitted_at'))
 
                 # -- Quiz Results ------------------------------------------
-                quiz_qs = list(QuizAttempt.objects.filter(student=student).select_related('quiz').order_by('-submitted_at'))
+                quiz_qs = list(QuizAttempt.objects.filter(student=student, quiz__quiz_scope='staff_batch').select_related('quiz').order_by('-submitted_at'))
 
                 # -- Session Progress --------------------------------------
                 progress_qs = Student_Session_Progress.objects.filter(student=student)
@@ -13658,12 +13647,8 @@ def student_quizzes(request):
         # different staff quiz. Filtering through the legacy primary batch
         # would silently hide quizzes from the student's other active batches.
         quizzes = Quiz.objects.filter(
-            (
-                Q(quiz_scope='staff_batch') &
-                (Q(assigned_batches__id__in=student_batch_ids) | Q(batch_id__in=student_batch_ids))
-            ) |
-            Q(quiz_scope='admin_global', audience__in=['students', 'both'], external_source_key__isnull=True),
-            is_published=True
+            Q(assigned_batches__id__in=student_batch_ids) | Q(batch_id__in=student_batch_ids),
+            quiz_scope='staff_batch', is_published=True
         ).select_related('batch', 'batch__course_name').prefetch_related('assigned_batches').distinct().order_by('-created_at')
         
         data = []
@@ -13729,7 +13714,7 @@ def student_take_quiz(request, quiz_id):
     try:
         student = Students.objects.get(user=request.user)
         quiz = Quiz.objects.get(id=quiz_id, is_published=True)
-        if quiz.external_source_key:
+        if quiz.quiz_scope != 'staff_batch':
             return Response({'error': 'This question set is available in Practice Your Skillset.'}, status=404)
         now = timezone.now()
         spec = _clock_spec(student, 'quiz', quiz_id)
@@ -13753,9 +13738,7 @@ def student_take_quiz(request, quiz_id):
                 quiz.assigned_batches.filter(id__in=assigned_batch_ids).exists()
             )
         )
-        assigned_globally = quiz.quiz_scope == 'admin_global' and quiz.audience in ('students', 'both')
-
-        if not assigned_to_batch and not assigned_globally:
+        if not assigned_to_batch:
             return Response({'error': 'This quiz is not assigned to your batch'}, status=400)
         if spec and not timeout_delivery and not _clock_valid(student, spec):
             return Response({'error': 'Your attempt has not started or its duration has expired.'}, status=400)
@@ -14828,7 +14811,7 @@ def _completion_report_payload(completed_student=None, *, student=None, batch=No
     fee_rows = []
     payment_history = []
     if student:
-        quiz_qs = QuizAttempt.objects.filter(student=student, is_completed=True).select_related('quiz').order_by('-submitted_at')
+        quiz_qs = QuizAttempt.objects.filter(student=student, quiz__quiz_scope='staff_batch', is_completed=True).select_related('quiz').order_by('-submitted_at')
         if batch:
             quiz_qs = quiz_qs.filter(Q(quiz__batch=batch) | Q(quiz__assigned_batches=batch)).distinct()
         quiz_rows = [{

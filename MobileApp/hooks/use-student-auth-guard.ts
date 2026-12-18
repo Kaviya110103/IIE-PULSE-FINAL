@@ -7,6 +7,7 @@ import { refreshPublicStudentSession } from "@/services/api";
 const PUBLIC_PATHS = new Set([
   "/",
   "/loginform",
+  "/walkthrough",
   "/register",
   "/dashboard",
   "/welcome",

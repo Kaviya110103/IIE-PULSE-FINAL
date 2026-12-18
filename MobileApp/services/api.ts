@@ -211,7 +211,7 @@ type OtpVerifyPayload = {
   otp: string;
 };
 
-function getApiErrorMessage(error: any, fallback = "Request failed") {
+export function getApiErrorMessage(error: any, fallback = "Request failed") {
   const data = error?.response?.data;
   const status = error?.response?.status;
 
@@ -974,12 +974,14 @@ export async function submitReferral(payload: ReferralPayload) {
 async function fetchListWithFallback<T>(
   endpoint: string,
   label: string,
-  mapItem: (item: T, baseUrl: string) => T
+  mapItem: (item: T, baseUrl: string) => T,
+  allowCrossOriginFallback = true
 ) {
   let firstEmptyResult: { items: T[]; baseUrl: string } | null = null;
   const errors: string[] = [];
 
-  for (const baseUrl of getCandidateApiBaseUrls()) {
+  const baseUrls = allowCrossOriginFallback ? getCandidateApiBaseUrls() : [API_BASE_URL];
+  for (const baseUrl of baseUrls) {
     try {
       const response = await axios.get(`${baseUrl}${endpoint}`, { timeout: 5000 });
       const items = normalizeList<T>(response.data).map((item) =>
@@ -1150,7 +1152,7 @@ export async function getPublicHomeContent() {
         };
       }),
       fetchListWithFallback<CalendarEvent>("calendar-events/", "CALENDAR", (item) => item),
-      fetchListWithFallback<CourseOffer>("course-offers/", "COURSE OFFERS", (item) => item),
+      fetchListWithFallback<CourseOffer>("course-offers/", "COURSE OFFERS", (item) => item, false),
     ]);
 
     const gallery =

@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { Redirect, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, View } from "react-native";
 
@@ -11,7 +11,8 @@ export default function Index() {
     const checkSession = async () => {
       const token = await AsyncStorage.getItem("access_token");
       const guestSession = await AsyncStorage.getItem("guest_session");
-      router.replace((token || guestSession ? "/dashboard" : "/loginform") as any);
+      const walkthroughSeen = await AsyncStorage.getItem("iie_walkthrough_seen_v5");
+      router.replace((token || guestSession ? "/dashboard" : walkthroughSeen ? "/loginform" : "/walkthrough") as any);
       setChecking(false);
     };
 
@@ -26,5 +27,5 @@ export default function Index() {
     );
   }
 
-  return <Redirect href="/loginform" />;
+  return null;
 }
