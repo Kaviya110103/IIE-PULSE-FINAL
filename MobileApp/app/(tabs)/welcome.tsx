@@ -3,6 +3,7 @@ import { ThemedView } from "@/components/themed-view";
 import {
   AwardItem,
   CalendarEvent,
+  CourseOffer,
   GalleryItem,
   NewsItem,
   VlogItem,
@@ -11,10 +12,10 @@ import {
   submitReferral,
 } from "@/services/api";
 import api, { API_BASE_URL } from "@/services/api";
-import { showJoinIIEPrompt } from "@/services/joinIIE";
 import axios from "axios";
 import { unregisterPublicPushNotifications, unregisterStudentPushNotifications } from "@/services/pushNotifications";
-import { PRACTICE_LOCK_MESSAGE, practiceIsLocked, practiceTimeLeft } from "@/services/practiceLimit";
+import { practiceTimeLeft } from "@/services/practiceLimit";
+import { SkillsetEnergyGauge } from "@/components/skillset-energy-gauge";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Ionicons } from "@expo/vector-icons";
 import { Picker } from "@react-native-picker/picker";
@@ -208,6 +209,8 @@ const appLogoLight = require("../../assets/images/icon.png");
 const heroStudentsImage = require("../../assets/images/hero-students.png");
 
 const prideSlides: Array<{
+  id?: number;
+  courseOffer?: boolean;
   kicker: string;
   title: string;
   highlight?: string;
@@ -312,7 +315,7 @@ function openMap(mapUrl: string) {
 
 export default function WelcomeScreen() {
   const router = useRouter();
-  const { module } = useLocalSearchParams<{ module?: string }>();
+  const { module, itemId, mediaType } = useLocalSearchParams<{ module?: string; itemId?: string; mediaType?: string }>();
   const appLogo = appLogoLight;
   const slideAnim = useRef(new Animated.Value(1)).current;
   const starAnim = useRef(new Animated.Value(0)).current;
@@ -323,6 +326,7 @@ export default function WelcomeScreen() {
   const [vlogs, setVlogs] = useState<VlogItem[]>([]);
   const [news, setNews] = useState<NewsItem[]>([]);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
+  const [courseOffers, setCourseOffers] = useState<CourseOffer[]>([]);
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
   const [selectedNews, setSelectedNews] = useState<NewsItem | null>(null);
   const [loading, setLoading] = useState(true);
@@ -367,6 +371,15 @@ export default function WelcomeScreen() {
       setActiveModule(requestedModule as ModuleKey);
     }
   }, [module]);
+
+  useEffect(() => {
+    if (module !== "calendar" || !itemId || loading) return;
+    const event = calendarEvents.find(item => item.id === Number(itemId));
+    if (event) {
+      setSelectedEvent(event);
+      setActiveModule("eventDetail");
+    }
+  }, [module, itemId, loading, calendarEvents]);
 
   useFocusEffect(
     useCallback(() => {
@@ -483,6 +496,7 @@ export default function WelcomeScreen() {
       setVlogs(result.data.vlogs);
       setNews(result.data.news);
       setCalendarEvents(result.data.calendarEvents || []);
+      setCourseOffers(result.data.courseOffers || []);
       setErrorMsg("");
     } else {
       setGallery([]);
@@ -490,6 +504,7 @@ export default function WelcomeScreen() {
       setVlogs([]);
       setNews([]);
       setCalendarEvents([]);
+      setCourseOffers([]);
       setErrorMsg("");
     }
 
@@ -746,15 +761,16 @@ export default function WelcomeScreen() {
             openModule={openModule}
             openEventDetail={openEventDetail}
             calendarEvents={calendarEvents}
+            courseOffers={courseOffers}
             birthdayWish={birthdayWish}
             isJoiningDay={isJoiningDay}
             studentFirstName={studentFirstName}
             issuedCertificate={issuedCertificate}
           />
         ) : activeModule === "gallery" ? (
-          <GalleryModule loading={loading} gallery={gallery} vlogs={vlogs} />
+          <GalleryModule loading={loading} gallery={gallery} vlogs={vlogs} targetId={itemId} mediaType={mediaType} />
         ) : activeModule === "awards" ? (
-          <AwardsModule loading={loading} awards={awards} />
+          <AwardsModule loading={loading} awards={awards} targetId={itemId} />
         ) : activeModule === "news" ? (
           <NewsModule loading={loading} news={news} openNewsDetail={openNewsDetail} />
         ) : activeModule === "newsDetail" && selectedNews ? (
@@ -845,6 +861,7 @@ function HomeContent({
   openModule,
   openEventDetail,
   calendarEvents,
+  courseOffers,
   birthdayWish,
   isJoiningDay,
   studentFirstName,
@@ -858,6 +875,7 @@ function HomeContent({
   openModule: (module: ModuleKey) => void;
   openEventDetail: (event: CalendarEvent) => void;
   calendarEvents: CalendarEvent[];
+  courseOffers: CourseOffer[];
   birthdayWish: BirthdayWish | null;
   isJoiningDay: boolean;
   studentFirstName: string;
@@ -878,13 +896,46 @@ function HomeContent({
   const heroSlideAnim = useRef(new Animated.Value(1)).current;
   const certificateEntrance = useRef(new Animated.Value(0)).current;
   const [heroSlideIndex, setHeroSlideIndex] = useState(0);
+  const [interestedOfferIds, setInterestedOfferIds] = useState<number[]>([]);
+  const [interestPending, setInterestPending] = useState(false);
+  const offerIdsKey = courseOffers.map(offer => offer.id).join(",");
+  useEffect(() => {
+    if (!offerIdsKey) return;
+    let active = true;
+    const load = async () => {
+      const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null");
+      const response = await api.get("course-offers/interests/", { params: guest?.public_session ? { public_session: guest.public_session } : {} });
+      if (active) setInterestedOfferIds(response.data.offer_ids || []);
+    };
+    load().catch(() => {});
+    return () => { active = false; };
+  }, [offerIdsKey]);
+  const expressOfferInterest = async (offerId: number) => {
+    if (interestPending || interestedOfferIds.includes(offerId)) return;
+    setInterestPending(true);
+    try {
+      const guest = JSON.parse(await AsyncStorage.getItem("guest_session") || "null");
+      await api.post(`course-offers/${offerId}/interest/`, guest?.public_session ? { public_session: guest.public_session } : {});
+      setInterestedOfferIds(ids => [...ids, offerId]);
+      Alert.alert("Interest sent", "Thank you! Our counselor will contact you soon.");
+    } catch {
+      Alert.alert("Could not send interest", "Please sign in and try again.");
+    } finally { setInterestPending(false); }
+  };
   useEffect(() => {
     if (!issuedCertificate) return;
     certificateEntrance.setValue(0);
     Animated.timing(certificateEntrance, { toValue: 1, duration: 650, easing: Easing.out(Easing.back(1.2)), useNativeDriver: true }).start();
   }, [issuedCertificate?.id]);
   const visibleCourses = showAllCourses ? courseItems : courseItems.slice(0, 4);
-  const activeHeroSlide = prideSlides[heroSlideIndex] || prideSlides[0];
+  const offerSlides: typeof prideSlides = courseOffers.map((offer, index) => ({
+    id: offer.id, courseOffer: true, kicker: "Course Offer", title: offer.course_name,
+    subtitle: offer.description, icon: "school-outline" as const,
+    color: ["#0EA5E9", "#16A34A", "#F59E0B", "#EC4899"][index % 4],
+    softColor: ["#E0F2FE", "#DCFCE7", "#FEF3C7", "#FCE7F3"][index % 4],
+  }));
+  const heroSlides = [...prideSlides.slice(0, 2), ...(offerSlides.length ? offerSlides : prideSlides.slice(2))];
+  const activeHeroSlide = heroSlides[heroSlideIndex] || heroSlides[0];
   const heroSlideMotion = {
     opacity: heroSlideAnim,
     transform: [
@@ -920,17 +971,18 @@ function HomeContent({
   }, [courseReveal, showAllCourses]);
 
   useEffect(() => {
+    setHeroSlideIndex(0);
     const timer = setInterval(() => {
       heroSlideAnim.stopAnimation();
       heroSlideAnim.setValue(0);
-      setHeroSlideIndex((current) => (current + 1) % prideSlides.length);
+      setHeroSlideIndex((current) => (current + 1) % heroSlides.length);
     }, 5000);
 
     return () => {
       clearInterval(timer);
       heroSlideAnim.stopAnimation();
     };
-  }, [heroSlideAnim]);
+  }, [heroSlideAnim, heroSlides.length]);
 
   useEffect(() => {
     const entrance = Animated.timing(heroSlideAnim, {
@@ -973,7 +1025,15 @@ function HomeContent({
       ) : (
       <View style={[styles.hero, isDarkTheme && styles.heroDark]}>
         <Animated.View style={[styles.heroSlide, heroSlideMotion]}>
-        {activeHeroSlide.showSocial ? (
+        {activeHeroSlide.courseOffer ? (
+          <View style={styles.heroOfferSlide}>
+            <View style={styles.heroOfferTop}><View style={[styles.heroKickerPill, { backgroundColor: activeHeroSlide.softColor }]}><Ionicons name="school-outline" size={13} color={activeHeroSlide.color} /><ThemedText style={[styles.heroKickerText, { color: activeHeroSlide.color }]}>COURSE OFFER</ThemedText></View><View style={styles.heroOfferLogoPanel}><Image source={require("../../assets/images/iie-offer-logo.png")} style={styles.heroOfferLogo} resizeMode="contain" /></View></View>
+            <ThemedText style={styles.heroOfferTitle} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.8}>{activeHeroSlide.title}</ThemedText>
+            <ThemedText style={styles.heroOfferDescription} numberOfLines={4} adjustsFontSizeToFit minimumFontScale={0.85}>{activeHeroSlide.subtitle}</ThemedText>
+            <View style={[styles.heroOfferLine, { backgroundColor: activeHeroSlide.color }]} />
+            <Pressable onPress={() => expressOfferInterest(activeHeroSlide.id!)} disabled={interestPending || interestedOfferIds.includes(activeHeroSlide.id!)} style={[styles.heroOfferInterest, (interestPending || interestedOfferIds.includes(activeHeroSlide.id!)) && styles.heroOfferInterestDisabled]}><ThemedText style={styles.heroOfferInterestText}>{interestedOfferIds.includes(activeHeroSlide.id!) ? "Interested" : interestPending ? "Sending..." : "I'm Interested"}</ThemedText></Pressable>
+          </View>
+        ) : activeHeroSlide.showSocial ? (
           <View style={styles.heroSocialSlide}>
             <ThemedText style={styles.heroSocialTitle}>Our Social Links</ThemedText>
             <ThemedText style={styles.heroSocialSubtitle}>Stay connected with IIE</ThemedText>
@@ -1424,13 +1484,27 @@ function GalleryModule({
   loading,
   gallery,
   vlogs,
+  targetId,
+  mediaType,
 }: {
   loading: boolean;
   gallery: GalleryItem[];
   vlogs: VlogItem[];
+  targetId?: string;
+  mediaType?: string;
 }) {
   const [activeTab, setActiveTab] = useState<"photos" | "videos">("photos");
   const [openFolder, setOpenFolder] = useState<string | null>(null);
+  useEffect(() => {
+    if (!targetId || loading) return;
+    const isVideo = mediaType === "video";
+    const item = (isVideo ? vlogs : gallery).find(entry => entry.id === Number(targetId));
+    if (item) {
+      setActiveTab(isVideo ? "videos" : "photos");
+      const folders = isVideo ? groupMediaFolders(vlogs, "video") : groupMediaFolders(gallery, "image");
+      setOpenFolder(folders.find(folder => folder.items.some(entry => entry.id === item.id))?.name || null);
+    }
+  }, [targetId, mediaType, loading, gallery, vlogs]);
   if (loading) return <LoadingRow />;
 
   const photoFolders = groupMediaFolders(gallery, "image");
@@ -1438,6 +1512,7 @@ function GalleryModule({
   const activeFolders = activeTab === "photos" ? photoFolders : videoFolders;
   const activeCount = activeTab === "photos" ? gallery.length : vlogs.length;
   const selectedFolder = activeFolders.find((folder) => folder.name === openFolder) || null;
+  const selectedItems = selectedFolder ? [...selectedFolder.items].sort((a, b) => Number(b.id === Number(targetId)) - Number(a.id === Number(targetId))) : [];
 
   return (
     <ModulePanel title="Gallery" icon="image-outline">
@@ -1483,10 +1558,10 @@ function GalleryModule({
 
           {activeTab === "photos" ? (
             <View style={styles.galleryGrid}>
-              {(selectedFolder.items as GalleryItem[]).map((item) => (
+              {(selectedItems as GalleryItem[]).map((item) => (
                 <Pressable
                   key={item.id}
-                  style={styles.galleryTile}
+                  style={[styles.galleryTile, item.id === Number(targetId) && { borderWidth: 2, borderColor: "#BD8025" }]}
                   onPress={() => openMedia(item.image)}
                 >
                   <Image source={{ uri: item.image }} style={styles.galleryImage} />
@@ -1498,8 +1573,8 @@ function GalleryModule({
             </View>
           ) : (
             <View style={styles.videoGrid}>
-              {(selectedFolder.items as VlogItem[]).map((item) => (
-                <Pressable key={item.id} style={styles.videoTile} onPress={() => openMedia(item.video)}>
+              {(selectedItems as VlogItem[]).map((item) => (
+                <Pressable key={item.id} style={[styles.videoTile, item.id === Number(targetId) && { borderWidth: 2, borderColor: "#BD8025" }]} onPress={() => openMedia(item.video)}>
                   <View style={styles.videoThumb}>
                     <Video
                       source={{ uri: item.video }}
@@ -1549,15 +1624,23 @@ function GalleryModule({
 function AwardsModule({
   loading,
   awards,
+  targetId,
 }: {
   loading: boolean;
   awards: AwardItem[];
+  targetId?: string;
 }) {
   const [openFolder, setOpenFolder] = useState<string | null>(null);
+  useEffect(() => {
+    if (!targetId || loading) return;
+    setOpenFolder(groupMediaFolders(awards, "image")
+      .find(folder => folder.items.some(item => item.id === Number(targetId)))?.name || null);
+  }, [targetId, loading, awards]);
   if (loading) return <LoadingRow />;
 
   const awardFolders = groupMediaFolders(awards, "image");
   const selectedFolder = awardFolders.find((folder) => folder.name === openFolder) || null;
+  const selectedItems = selectedFolder ? [...selectedFolder.items].sort((a, b) => Number(b.id === Number(targetId)) - Number(a.id === Number(targetId))) : [];
 
   return (
     <ModulePanel title="Awards" icon="trophy-outline">
@@ -1577,8 +1660,8 @@ function AwardsModule({
             </View>
           </View>
           <View style={styles.galleryGrid}>
-            {(selectedFolder.items as AwardItem[]).map((item) => (
-              <Pressable key={item.id} style={styles.galleryTile} onPress={() => openMedia(item.image)}>
+            {(selectedItems as AwardItem[]).map((item) => (
+              <Pressable key={item.id} style={[styles.galleryTile, item.id === Number(targetId) && { borderWidth: 2, borderColor: "#BD8025" }]} onPress={() => openMedia(item.image)}>
                 <Image source={{ uri: item.image }} style={styles.galleryImage} />
                 <ThemedText style={styles.awardDescriptionHighlight} numberOfLines={4}>
                   {item.description || item.title}
@@ -2257,6 +2340,13 @@ type PracticeQuizItem = {
   title: string;
   description?: string;
   completed?: boolean;
+  started?: boolean;
+  correct_count?: number;
+  wrong_count?: number;
+  stars?: number;
+  best_stars?: number;
+  attempts?: number;
+  unlock_at?: string | null;
   total_questions: number;
   duration_minutes: number;
   passing_marks: number;
@@ -2274,12 +2364,29 @@ function PracticeModule() {
   const [loading, setLoading] = useState(true);
   const [quizzes, setQuizzes] = useState<PracticeQuizItem[]>([]);
   const [sessionExpired, setSessionExpired] = useState(false);
-  const [progress, setProgress] = useState<{ started: boolean; completed: boolean; correct_count: number; wrong_count: number; locked: boolean; unlock_at: string | null } | null>(null);
+  const [isPublicLearner, setIsPublicLearner] = useState(false);
+  const [levelGroup, setLevelGroup] = useState(1);
+  const [maxLevelGroup, setMaxLevelGroup] = useState(1);
+  const selectedLevelGroup = useRef<number | null>(null);
   const [now, setNow] = useState(Date.now());
+  const levelEntrance = useRef(new Animated.Value(0)).current;
+  const energyPulse = useRef(new Animated.Value(0)).current;
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
+  useEffect(() => {
+    levelEntrance.setValue(0);
+    Animated.timing(levelEntrance, { toValue: 1, duration: 550, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+  }, [quizzes.length, levelGroup, levelEntrance]);
+  useEffect(() => {
+    const pulse = Animated.loop(Animated.sequence([
+      Animated.timing(energyPulse, { toValue: 1, duration: 1100, useNativeDriver: true }),
+      Animated.timing(energyPulse, { toValue: 0, duration: 1100, useNativeDriver: true }),
+    ]));
+    pulse.start();
+    return () => pulse.stop();
+  }, [energyPulse]);
   const [error, setError] = useState("");
 
-  const loadPracticeQuizzes = async (silent = false) => {
+  const loadPracticeQuizzes = async (silent = false, requestedGroup = selectedLevelGroup.current) => {
     if (!silent) setLoading(true);
     setError("");
     setSessionExpired(false);
@@ -2289,15 +2396,12 @@ function PracticeModule() {
       if (guestRaw) {
         try { guest = JSON.parse(guestRaw); } catch { await AsyncStorage.removeItem("guest_session"); }
       }
-      const response = await axios.get(`${API_BASE_URL}quiz/practice/`, { timeout: 15000 });
+      setIsPublicLearner(!!guest?.public_session);
+      const response = await api.get("/quiz/practice/", { params: { days: 1, ...(requestedGroup ? { group: requestedGroup } : {}), ...(guest?.public_session ? { public_session: guest.public_session } : {}) } });
       setQuizzes(response.data?.results || []);
-      const progressResponse = await api.get("/quiz/practice/progress/", {
-        params: guest?.public_session ? { public_session: guest.public_session } : {},
-      }).catch((progressError: any) => {
-        if ([401, 403].includes(progressError?.response?.status)) setSessionExpired(true);
-        return null;
-      });
-      if (progressResponse) setProgress(progressResponse.data);
+      setLevelGroup(response.data?.group || 1);
+      setMaxLevelGroup(response.data?.max_group || 1);
+      selectedLevelGroup.current = response.data?.group || 1;
     } catch (err: any) {
       setError(err?.response?.data?.error || (err?.response?.status
         ? `Skillset could not load (server ${err.response.status}). Please try again.`
@@ -2330,21 +2434,22 @@ function PracticeModule() {
             <View style={styles.practiceHeroCopy}>
               <ThemedText style={styles.practiceHeroTitle}>Skillset Hub</ThemedText>
               <ThemedText style={styles.practiceHeroText}>
-                Answer questions at your own pace. Feedback appears after each answer.
+                Complete 30 questions in each level. Feedback appears after each answer.
               </ThemedText>
+              {!isPublicLearner && <ThemedText style={styles.practiceHeroText}>Full energy · Unlimited retakes</ThemedText>}
             </View>
           </View>
 
           {sessionExpired && <View style={{ padding: 14, marginBottom: 12, borderRadius: 6, backgroundColor: "#FFF1E6" }}><ThemedText style={{ color: "#7C3F19", marginBottom: 8 }}>Your sign-in is no longer valid for this server. Sign in again to continue practicing.</ThemedText><Pressable onPress={() => router.replace("/loginform" as any)}><ThemedText style={{ color: "#5523D2", fontWeight: "800" }}>Sign in again</ThemedText></Pressable></View>}
 
           {quizzes.map((quiz) => {
-            const available = (quiz.status || "available") === "available";
-            const locked = practiceIsLocked(progress, now);
+            const locked = !quiz.completed && (quiz.status || "available") !== "available" && (!quiz.unlock_at || Date.parse(quiz.unlock_at) > now);
+            const available = !locked;
             return (
-              <View key={quiz.id} style={styles.practiceCard}>
+              <Animated.View key={quiz.id} style={[styles.practiceCard, locked && styles.practiceCardLocked, { opacity: levelEntrance, transform: [{ translateY: levelEntrance.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }] }]}>
                 <View style={styles.practiceHeader}>
                   <View style={styles.practiceIcon}>
-                    <Ionicons name="clipboard-outline" size={23} color="#5523D2" />
+                    <Ionicons name={locked ? "lock-closed-outline" : quiz.completed ? "trophy-outline" : "flash-outline"} size={23} color={locked ? "#986A30" : "#5523D2"} />
                   </View>
                   <View style={styles.practiceTitleWrap}>
                     <ThemedText style={styles.practiceTitle}>{quiz.title}</ThemedText>
@@ -2361,11 +2466,14 @@ function PracticeModule() {
                 {!!quiz.description && (
                   <ThemedText style={styles.practiceDescription}>{quiz.description}</ThemedText>
                 )}
-                {progress?.started && <View style={{ flexDirection: "row", gap: 16, marginBottom: 12 }}>
-                  <ThemedText style={{ color: "#15803D", fontWeight: "700" }}>{progress.correct_count} Correct</ThemedText>
-                  <ThemedText style={{ color: "#B94444", fontWeight: "700" }}>{progress.wrong_count} Wrong</ThemedText>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}><ThemedText style={{ color: "#B77917", fontSize: 24, fontWeight: "900" }}>{"★".repeat(quiz.best_stars || 0)}{"☆".repeat(3 - (quiz.best_stars || 0))}</ThemedText><ThemedText style={{ color: "#665D70", fontSize: 12, fontWeight: "700" }}>{quiz.attempts || 0} attempts</ThemedText></View>
+                <View accessibilityRole="progressbar" accessibilityLabel={`Level ${quiz.id} progress`} accessibilityValue={{ min: 0, max: 30, now: Math.min(30, (quiz.correct_count || 0) + (quiz.wrong_count || 0)) }} style={{ height: 9, borderRadius: 5, backgroundColor: "#E7E9E4", overflow: "hidden" }}><View style={{ height: "100%", width: `${Math.min(100, ((quiz.correct_count || 0) + (quiz.wrong_count || 0)) / 30 * 100)}%`, backgroundColor: "#35A16B" }} /></View>
+                <ThemedText style={{ color: "#53645A", fontSize: 12, fontWeight: "700" }}>{Math.min(30, (quiz.correct_count || 0) + (quiz.wrong_count || 0))}/30 answered</ThemedText>
+                {quiz.started && <View style={{ flexDirection: "row", gap: 16, marginBottom: 12 }}>
+                  <ThemedText style={{ color: "#15803D", fontWeight: "700" }}>{quiz.correct_count || 0} Correct</ThemedText>
+                  <ThemedText style={{ color: "#B94444", fontWeight: "700" }}>{quiz.wrong_count || 0} Wrong</ThemedText>
                 </View>}
-                {locked && progress?.unlock_at && <View style={{ padding: 14, borderRadius: 6, borderWidth: 1, borderColor: "#B38B59", backgroundColor: "#F8F1E6", marginBottom: 12, gap: 6 }}><ThemedText style={{ color: "#76512E", fontWeight: "800" }}>Practice paused · {practiceTimeLeft(progress.unlock_at, now)} remaining</ThemedText><ThemedText style={{ color: "#604E3D" }}>{PRACTICE_LOCK_MESSAGE}</ThemedText><Pressable onPress={() => showJoinIIEPrompt()} style={{ alignSelf: "flex-start", paddingVertical: 8, paddingHorizontal: 12, borderRadius: 5, backgroundColor: "#76512E" }}><ThemedText style={{ color: "#FFFFFF", fontWeight: "700" }}>Join IIE</ThemedText></Pressable></View>}
+                {locked && <View style={{ flexDirection: "row", alignItems: "center", gap: 11, padding: 14, borderRadius: 8, borderWidth: 1, borderColor: "#C69A53", backgroundColor: "#FFF2D9" }}><Animated.View style={{ width: 38, height: 38, borderRadius: 8, backgroundColor: "#EAC77F", alignItems: "center", justifyContent: "center", opacity: energyPulse.interpolate({ inputRange: [0, 1], outputRange: [.65, 1] }), transform: [{ scale: energyPulse.interpolate({ inputRange: [0, 1], outputRange: [.94, 1.08] }) }] }}><Ionicons name={quiz.unlock_at ? "flash-outline" : "lock-closed-outline"} size={23} color="#70481F" /></Animated.View><View style={{ flex: 1, gap: 3 }}><ThemedText style={{ color: "#68421B", fontSize: 15, fontWeight: "900" }}>{quiz.unlock_at ? "Energy recharging" : "Level locked"}</ThemedText><ThemedText style={{ color: "#754E24", fontWeight: "800", fontSize: 13 }}>{quiz.unlock_at ? `${practiceTimeLeft(quiz.unlock_at, now)} until Level ${quiz.id}` : "Earn 1 star in the previous level"}</ThemedText>{quiz.unlock_at && <SkillsetEnergyGauge unlockAt={quiz.unlock_at} now={now} compact />}</View></View>}
                 <Pressable
                   style={[
                     styles.practiceStartButton,
@@ -2380,15 +2488,19 @@ function PracticeModule() {
                   }
                 >
                   <ThemedText style={styles.practiceStartText}>
-                    {sessionExpired ? "Sign in again" : locked ? "Practice locked" : available ? progress?.completed ? "View Result" : progress?.started ? "Continue Practice" : "Start Practice" : "Unavailable"}
+                    {sessionExpired ? "Sign in again" : locked ? "Locked" : quiz.completed ? "View Result" : quiz.started ? "Continue Practice" : "Start Practice"}
                   </ThemedText>
                   <View style={styles.practiceStartIcon}>
                     <Ionicons name={available && !locked ? "arrow-forward" : "lock-closed-outline"} size={18} color="#5523D2" />
                   </View>
                 </Pressable>
-              </View>
+              </Animated.View>
             );
           })}
+          {maxLevelGroup > 1 && <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12, marginTop: 6 }}>
+            <Pressable disabled={levelGroup <= 1} onPress={() => loadPracticeQuizzes(false, levelGroup - 1)} style={[styles.practiceStartButton, { flex: 1 }, levelGroup <= 1 && styles.practiceStartButtonDisabled]}><ThemedText style={styles.practiceStartText}>Previous 10</ThemedText></Pressable>
+            <Pressable disabled={levelGroup >= maxLevelGroup} onPress={() => loadPracticeQuizzes(false, levelGroup + 1)} style={[styles.practiceStartButton, { flex: 1 }, levelGroup >= maxLevelGroup && styles.practiceStartButtonDisabled]}><ThemedText style={styles.practiceStartText}>Next 10</ThemedText></Pressable>
+          </View>}
         </View>
       )}
     </ModulePanel>
@@ -3191,6 +3303,17 @@ const styles = StyleSheet.create({
     position: "relative",
   },
   heroSocialSlide: { flex: 1, justifyContent: "center", gap: 8 },
+  heroOfferSlide: { flex: 1, justifyContent: "center", paddingHorizontal: 4, paddingVertical: 4 },
+  heroOfferTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", minHeight: 48 },
+  heroOfferLogoPanel: { width: 94, height: 48, borderRadius: 5, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center", padding: 5 },
+  heroOfferLogo: { width: 84, height: 38 },
+  heroOfferTitle: { color: "#FFFFFF", fontSize: 25, lineHeight: 28, fontWeight: "900", marginTop: 5 },
+  heroOfferDescription: { color: "#E9E2F7", fontSize: 14, lineHeight: 18, fontWeight: "700", marginTop: 5 },
+  heroOfferLine: { width: 92, height: 4, borderRadius: 3, marginTop: 8 },
+  heroOfferInterest: { alignSelf: "flex-start", backgroundColor: "#D9F3E8", borderRadius: 6, paddingHorizontal: 14, paddingVertical: 8, marginTop: 10 },
+  heroOfferInterestDisabled: { opacity: 0.75 },
+  heroOfferInterestText: { color: "#123B30", fontSize: 14, fontWeight: "800" },
+  heroOfferFooter: { color: "#D8CDE9", fontSize: 11, fontWeight: "800", marginTop: 9 },
   heroSocialTitle: { color: "#FFFFFF", fontSize: 25, fontWeight: "900" },
   heroSocialSubtitle: { color: "#D8CDE9", fontSize: 13, marginBottom: 4 },
   heroSocialGrid: { flexDirection: "row", flexWrap: "wrap", gap: 9 },
@@ -5421,6 +5544,10 @@ const styles = StyleSheet.create({
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 6 },
     elevation: 3,
+  },
+  practiceCardLocked: {
+    borderColor: "#C9B28A",
+    backgroundColor: "#FFFCF6",
   },
   practiceHeader: {
     flexDirection: "row",

@@ -199,6 +199,7 @@ function CounselorNav() {
       <NavItem to="/counselor/awards" icon="fa-award" label="Awards" />
       <NavItem to="/counselor/public-users" icon="fa-users-viewfinder" label="Public Users" />
       <NavItem to="/counselor/interested-students" icon="fa-phone-alt" label="Interested Students" />
+      <NavItem to="/counselor/course-offers" icon="fa-tags" label="Course Offers" />
       <NavGroup icon="fa-calendar-check" label="Leave Request">
         <SubLink to="/counselor/leave/apply" label="Apply Leave" />
         {/* <SubLink to="/counselor/leave" label="Leave Status" /> */}

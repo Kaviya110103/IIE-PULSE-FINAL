@@ -63,6 +63,7 @@ import {
 import DailyActivity from './pages/DailyActivity'
 import EmployeeProfile from './pages/employee/EmployeeProfile'
 import InterestedStudents from './pages/counselor/InterestedStudents'
+import CourseOffers from './pages/counselor/CourseOffers'
 
 // ── Counselor ──────────────────────────────────────────────────────────────
 import {
@@ -345,6 +346,7 @@ function AppRoutes() {
         <Route path="awards" element={<AdminAwards />} />
         <Route path="public-users" element={<AdminPublicUsers />} />
         <Route path="interested-students" element={<InterestedStudents />} />
+        <Route path="course-offers" element={<CourseOffers />} />
         <Route path="fees" element={<CounselorFeeManagement />} />
         <Route path="leave" element={<CounselorLeaveApply />} />
         <Route path="leave/apply" element={<CounselorLeaveApply />} />

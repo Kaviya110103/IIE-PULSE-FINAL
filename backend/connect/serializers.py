@@ -10,7 +10,7 @@ from .models import (
     DoubtResponse, Announcement, AnnouncementView, CounselorLeaveRequest,
     CounselorSupportRequest, Quiz, QuizQuestion, QuizAttempt, QuizAnswer,
     CompletedStudent, SessionCompletionRequest, TrainerSessionReport, TestResult,
-    GalleryItem, AwardItem, VlogItem, NewsItem, CalendarEvent, Referral, CounselorAnnouncement,
+    GalleryItem, AwardItem, CourseOffer, VlogItem, NewsItem, CalendarEvent, Referral, CounselorAnnouncement,
     ReassignedStudentRecord, ChallengeQuestionPool, StudentChallenge,
     StudentChallengeAchievement, StudentChallengeDay, StudentChallengeDayQuestion
 )
@@ -67,6 +67,25 @@ class AwardItemSerializer(serializers.ModelSerializer):
         model = AwardItem
         fields = '__all__'
         read_only_fields = ['uploaded_by', 'created_at']
+
+
+class CourseOfferSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CourseOffer
+        fields = ['id', 'course_name', 'description', 'created_at']
+        read_only_fields = ['id', 'created_at']
+
+    def validate_course_name(self, value):
+        value = strip_unsupported_mysql_chars(value).strip()
+        if len(value) < 2:
+            raise serializers.ValidationError('Course name must be at least 2 characters.')
+        return value
+
+    def validate_description(self, value):
+        value = strip_unsupported_mysql_chars(value).strip()
+        if len(value) < 10:
+            raise serializers.ValidationError('Description must be at least 10 characters.')
+        return value
 
 
 class VlogItemSerializer(serializers.ModelSerializer):

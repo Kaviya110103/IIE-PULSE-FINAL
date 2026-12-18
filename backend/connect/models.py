@@ -527,6 +527,9 @@ class PublicPracticeResult(models.Model):
 
 class SkillsetProgress(models.Model):
     learner_key = models.CharField(max_length=120, unique=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    stars = models.PositiveSmallIntegerField(default=0)
+    recharge_expires_at = models.DateTimeField(null=True, blank=True)
     public_window_started_at = models.DateTimeField(null=True, blank=True)
     public_window_answer_count = models.PositiveIntegerField(default=0)
     public_unlock_notified_at = models.DateTimeField(null=True, blank=True)
@@ -2128,6 +2131,39 @@ class AwardItem(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class CourseOffer(models.Model):
+    course_name = models.CharField(max_length=60)
+    description = models.TextField(max_length=140)
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='course_offers')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'course_offers'
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return self.course_name
+
+
+class CourseOfferInterest(models.Model):
+    offer = models.ForeignKey(CourseOffer, on_delete=models.CASCADE, related_name='interests')
+    student = models.ForeignKey(Students, on_delete=models.CASCADE, null=True, blank=True)
+    public_user = models.ForeignKey('PublicUser', on_delete=models.CASCADE, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'course_offer_interests'
+        constraints = [
+            models.UniqueConstraint(fields=['offer', 'student'], name='unique_student_offer_interest'),
+            models.UniqueConstraint(fields=['offer', 'public_user'], name='unique_public_offer_interest'),
+            models.CheckConstraint(
+                check=(models.Q(student__isnull=False, public_user__isnull=True) |
+                       models.Q(student__isnull=True, public_user__isnull=False)),
+                name='one_learner_per_offer_interest',
+            ),
+        ]
 
 
 class VlogItem(models.Model):

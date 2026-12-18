@@ -314,6 +314,12 @@ export type CalendarEvent = {
   created_at?: string;
 };
 
+export type CourseOffer = {
+  id: number;
+  course_name: string;
+  description: string;
+};
+
 export type StudentChallengeSummary = {
   id?: number | null;
   course: number;
@@ -1119,7 +1125,7 @@ export async function submitChallengeDay(
 
 export async function getPublicHomeContent() {
   try {
-    const [galleryResult, awardsResult, vlogResult, newsResult, calendarResult] =
+    const [galleryResult, awardsResult, vlogResult, newsResult, calendarResult, offersResult] =
       await Promise.allSettled([
       fetchListWithFallback<GalleryItem>("gallery/", "GALLERY", (item, baseUrl) => ({
         ...item,
@@ -1144,6 +1150,7 @@ export async function getPublicHomeContent() {
         };
       }),
       fetchListWithFallback<CalendarEvent>("calendar-events/", "CALENDAR", (item) => item),
+      fetchListWithFallback<CourseOffer>("course-offers/", "COURSE OFFERS", (item) => item),
     ]);
 
     const gallery =
@@ -1155,6 +1162,8 @@ export async function getPublicHomeContent() {
     const news = newsResult.status === "fulfilled" ? newsResult.value.items : [];
     const calendarEvents =
       calendarResult.status === "fulfilled" ? calendarResult.value.items : [];
+    const courseOffers =
+      offersResult.status === "fulfilled" ? offersResult.value.items : [];
     const errors = [
       galleryResult.status === "fulfilled"
         ? galleryResult.value.error
@@ -1192,6 +1201,7 @@ export async function getPublicHomeContent() {
         news,
         vlogs,
         calendarEvents,
+        courseOffers,
       },
     };
   } catch (error: any) {
@@ -1204,6 +1214,7 @@ export async function getPublicHomeContent() {
         news: [],
         vlogs: [],
         calendarEvents: [],
+        courseOffers: [],
       },
     };
   }

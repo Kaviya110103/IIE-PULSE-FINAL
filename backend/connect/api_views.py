@@ -51,6 +51,7 @@ from django.core.cache import cache
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.http import FileResponse, HttpResponse
+from django.shortcuts import get_object_or_404
 from django.core.mail import EmailMultiAlternatives
 import os
 import random
@@ -198,7 +199,7 @@ from .models import (
     Announcement, CounselorAnnouncement, CounselorLeaveRequest, CounselorSupportRequest,
     Quiz, QuizQuestion, QuizAttempt, QuizAnswer,
     CompletedStudent, ReassignedStudentRecord, SessionCompletionRequest, TestResult, FeePayment, FeeTransaction, FeePaymentRequest,
-    GalleryItem, AwardItem, VlogItem, NewsItem, CalendarEvent, Referral,
+    GalleryItem, AwardItem, CourseOffer, CourseOfferInterest, VlogItem, NewsItem, CalendarEvent, Referral,
     PublicUser, PublicUserActivity, PublicPracticeResult,
     StudentChallenge, StudentChallengeDay,
 )
@@ -213,7 +214,7 @@ from .serializers import (
     CounselorSupportRequestSerializer, QuizSerializer, QuizQuestionSerializer,
     QuizAttemptSerializer, CompletedStudentSerializer,
     SessionCompletionRequestSerializer, LoginSerializer,
-    GalleryItemSerializer, AwardItemSerializer, VlogItemSerializer, NewsItemSerializer,
+    GalleryItemSerializer, AwardItemSerializer, CourseOfferSerializer, VlogItemSerializer, NewsItemSerializer,
     CalendarEventSerializer, ReferralSerializer, CounselorAnnouncementSerializer, strip_unsupported_mysql_chars,
     StudentChallengeSummarySerializer, StudentChallengeDaySerializer,
     StudentChallengeHistorySerializer, StudentChallengeSubmitSerializer,
@@ -1972,7 +1973,7 @@ class GalleryItemListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         item = serializer.save(uploaded_by=self.request.user)
-        _notify_shared_content('New gallery photo', f'{item.title} was added to the gallery.', 'gallery')
+        _notify_shared_content('New gallery photo', f'{item.title} was added to the gallery.', 'gallery', item.id, 'photo')
 
 
 class GalleryItemDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -2012,7 +2013,64 @@ class AwardItemListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         item = serializer.save(uploaded_by=self.request.user)
-        _notify_shared_content('New award', f'{item.title} was added to Awards.', 'awards')
+        _notify_shared_content('New award', f'{item.title} was added to Awards.', 'awards', item.id)
+
+
+class CourseOfferListCreateView(generics.ListCreateAPIView):
+    serializer_class = CourseOfferSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        offers = CourseOffer.objects.all()
+        if self.request.query_params.get('mine') == '1':
+            if not self.request.user.is_authenticated:
+                raise PermissionDenied('Sign in to view your offers.')
+            return offers.filter(created_by=self.request.user)
+        return offers
+
+    def get_permissions(self):
+        return [AllowAny()] if self.request.method == 'GET' else [IsAuthenticated()]
+
+    def perform_create(self, serializer):
+        if not _user_can_manage_awards(self.request.user):
+            raise PermissionDenied('Counselor access required.')
+        serializer.save(created_by=self.request.user)
+
+
+class CourseOfferDetailView(generics.RetrieveUpdateDestroyAPIView):
+    queryset = CourseOffer.objects.all()
+    serializer_class = CourseOfferSerializer
+
+    def get_permissions(self):
+        return [AllowAny()] if self.request.method == 'GET' else [IsAuthenticated()]
+
+    def get_object(self):
+        offer = super().get_object()
+        if self.request.method != 'GET' and not (self.request.user.is_staff or self.request.user.is_superuser or offer.created_by_id == self.request.user.id):
+            raise PermissionDenied('You can only manage your own course offers.')
+        return offer
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def course_offer_interests(request):
+    student, public_user, _ = _practice_learner(request)
+    if not student and not public_user:
+        return Response({'offer_ids': []})
+    lookup = {'student': student} if student else {'public_user': public_user}
+    return Response({'offer_ids': list(CourseOfferInterest.objects.filter(**lookup).values_list('offer_id', flat=True))})
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def course_offer_interest(request, pk):
+    student, public_user, _ = _practice_learner(request)
+    if not student and not public_user:
+        return Response({'error': 'Sign in to express interest.'}, status=403)
+    offer = get_object_or_404(CourseOffer, pk=pk)
+    lookup = {'student': student} if student else {'public_user': public_user}
+    interest, created = CourseOfferInterest.objects.get_or_create(offer=offer, **lookup)
+    return Response({'interested': True, 'created_at': interest.created_at}, status=201 if created else 200)
 
 
 class AwardItemDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -2048,7 +2106,7 @@ class VlogItemListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         item = serializer.save(uploaded_by=self.request.user)
-        _notify_shared_content('New gallery video', f'{item.title} was added to the gallery.', 'gallery')
+        _notify_shared_content('New gallery video', f'{item.title} was added to the gallery.', 'gallery', item.id, 'video')
 
 
 class VlogItemDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -2111,7 +2169,7 @@ class CalendarEventListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         item = serializer.save(uploaded_by=self.request.user)
-        _notify_shared_content('Upcoming New Event', f'{item.event_name} was added to the calendar.', 'calendar')
+        _notify_shared_content('Upcoming New Event', f'{item.event_name} was added to the calendar.', 'calendar', item.id)
 
     def create(self, request, *args, **kwargs):
         data = request.data.copy()
@@ -2816,9 +2874,13 @@ def _push_enrolled_students(title, body, route, data=None):
     queue_student_push(user_ids, title, body, route, data)
 
 
-def _notify_shared_content(title, body, module):
+def _notify_shared_content(title, body, module, item_id=None, media_type=None):
     route = '/welcome'
     data = {'module': module}
+    if item_id is not None:
+        data['itemId'] = item_id
+    if media_type:
+        data['mediaType'] = media_type
     _push_enrolled_students(title, body, route, data)
     queue_all_public_push(title, body, route, data)
 
@@ -6923,8 +6985,8 @@ def upload_quiz(request):
         ])
 
     if is_admin_upload:
-        _push_enrolled_students('New skillset questions', 'New questions are ready in Practice Your Skillset.', '/welcome')
-        queue_all_public_push('New skillset questions', 'New questions are ready in Practice Your Skillset.', '/welcome')
+        _push_enrolled_students('New skillset questions', 'New questions are ready in Practice Your Skillset.', '/welcome', {'module': 'practice'})
+        queue_all_public_push('New skillset questions', 'New questions are ready in Practice Your Skillset.', '/welcome', {'module': 'practice'})
 
     return Response({
         'message': 'Skillset questions are available to everyone.' if is_admin_upload else 'Quiz uploaded. Assign it to batches from Manage Quizzes.',
@@ -6973,9 +7035,14 @@ def assign_quiz_to_batches(request, quiz_id):
     if not isinstance(schedules, dict):
         return Response({'error': 'Invalid batch timing data.'}, status=400)
     existing_schedules = quiz.batch_schedules or {}
-    validated_schedules = {}
+    existing_batch_ids = set(quiz.assigned_batches.values_list('id', flat=True))
+    if quiz.batch_id:
+        existing_batch_ids.add(quiz.batch_id)
+    validated_schedules = dict(existing_schedules)
     try:
         for batch_id in raw_batch_ids:
+            if int(batch_id) in existing_batch_ids:
+                continue
             value = schedules.get(str(batch_id))
             if not value and str(batch_id) in existing_schedules:
                 validated_schedules[str(batch_id)] = existing_schedules[str(batch_id)]
@@ -7022,8 +7089,7 @@ def assign_quiz_to_batches(request, quiz_id):
         if validated_schedules.get(str(batch.id)) != existing_schedules.get(str(batch.id))
     ]
     with transaction.atomic():
-        quiz.assigned_batches.set(batches)
-        quiz.batch = None
+        quiz.assigned_batches.add(*batches)
         quiz.batch_schedules = validated_schedules
         quiz.is_published = True
         quiz.publish_date = timezone.now()
@@ -7217,7 +7283,7 @@ def counselor_interested_students(request):
         enrolled_student__isnull=True,
         callback_requested_at__isnull=False,
     ).order_by('-callback_requested_at', '-id')
-    return Response({'results': [{
+    results = [{
         'id': user.id,
         'name': user.name,
         'mobile': user.mobile,
@@ -7227,7 +7293,28 @@ def counselor_interested_students(request):
         'area_of_interest': user.area_of_interest,
         'location': user.location,
         'requested_at': user.callback_requested_at,
-    } for user in candidates]})
+        'source': 'callback',
+    } for user in candidates]
+    offer_interests = CourseOfferInterest.objects.select_related('offer', 'student', 'public_user').filter(
+        Q(offer__created_by=request.user) | Q(student__branch__iexact=str(employee.branch or '').strip()) |
+        Q(public_user__branch__iexact=str(employee.branch or '').strip())
+    ).order_by('-created_at', '-id').distinct()
+    for interest in offer_interests:
+        learner = interest.student or interest.public_user
+        results.append({
+            'id': f'offer-{interest.id}',
+            'name': f'{learner.first_name} {learner.last_name}'.strip() if interest.student else learner.name,
+            'mobile': learner.mobile_no if interest.student else learner.mobile,
+            'email': learner.email,
+            'branch': learner.branch,
+            'qualification': learner.qualification,
+            'area_of_interest': interest.offer.course_name,
+            'location': learner.city if interest.student else learner.location,
+            'requested_at': interest.created_at,
+            'source': 'course_offer',
+        })
+    results.sort(key=lambda item: item['requested_at'], reverse=True)
+    return Response({'results': results})
 
 
 @api_view(['GET'])
@@ -7235,6 +7322,23 @@ def counselor_interested_students(request):
 def practice_quizzes(request):
     """Expose one continuous practice entry, regardless of CSV file count."""
     _publish_due_quizzes()
+    if request.query_params.get('days') == '1':
+        from .skillset_stream import day_list
+        student, public_user, _ = _practice_learner(request)
+        if not student and not public_user:
+            return Response({'error': 'Sign in to practice your skillset.'}, status=403)
+        learner_key = f'public:{public_user.pk}' if public_user else f'student:{student.pk}'
+        try:
+            requested_group = int(request.query_params.get('group') or 0)
+            if requested_group < 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            return Response({'error': 'Invalid level group.'}, status=400)
+        latest = day_list(learner_key, enrolled=bool(student))
+        max_group = ((latest[0]['id'] - 1) // 10 + 1) if latest else 0
+        group = min(requested_group or max_group, max_group)
+        return Response({'results': latest if group == max_group else day_list(learner_key, group=group, enrolled=bool(student)),
+                         'group': group, 'max_group': max_group})
     available = QuizQuestion.objects.filter(
         quiz__quiz_scope='admin_global', quiz__is_published=True,
         quiz__external_source_key__isnull=True,
@@ -7251,11 +7355,18 @@ def practice_stream(request):
     if not student and not public_user:
         return Response({'error': 'Sign in to practice your skillset.'}, status=403)
     learner_key = f'public:{public_user.pk}' if public_user else f'student:{student.pk}'
+    day_value = request.data.get('day') if request.method == 'POST' else request.query_params.get('day')
+    try:
+        day = int(day_value) if day_value not in (None, '') else None
+        if day is not None and day < 1:
+            raise ValueError
+    except (TypeError, ValueError):
+        return Response({'error': 'Invalid skillset day.'}, status=400)
     action = str(request.data.get('action') or '') if request.method == 'POST' else None
-    if action not in (None, 'answer', 'next', 'end', 'retry', 'finish_retry'):
+    if action not in (None, 'answer', 'next', 'end', 'retry', 'retake', 'finish_retry'):
         return Response({'error': 'Invalid practice action.'}, status=400)
     try:
-        return Response(stream_state(learner_key, action, str(request.data.get('answer') or '').upper()))
+        return Response(stream_state(learner_key, action, str(request.data.get('answer') or '').upper(), day=day, enrolled=bool(student)))
     except ValueError as exc:
         return Response({'error': str(exc)}, status=400)
 
@@ -7270,6 +7381,13 @@ def practice_result(request):
         return Response({'error': 'Sign in to view skillset results.'}, status=403)
     learner_key = f'public:{public_user.pk}' if public_user else f'student:{student.pk}'
     try:
+        day_value = request.query_params.get('day')
+        if day_value not in (None, ''):
+            from .skillset_stream import level_attempts
+            attempts = level_attempts(learner_key, int(day_value))
+            if not attempts:
+                raise ValueError('No result is available for this level.')
+            learner_key = attempts[-1].learner_key
         page = int(request.query_params.get('page') or 1)
         if page < 1:
             raise ValueError('Invalid page.')
@@ -7282,15 +7400,18 @@ def practice_result(request):
 @permission_classes([AllowAny])
 def practice_progress(request):
     from .models import QuizQuestion, SkillsetProgress
-    from .skillset_stream import public_limit_state
+    from .skillset_stream import day_status, public_limit_state
 
     student, public_user, _ = _practice_learner(request)
     if not student and not public_user:
         return Response({'error': 'Sign in to practice your skillset.'}, status=403)
     learner_key = f'public:{public_user.pk}' if public_user else f'student:{student.pk}'
     progress = SkillsetProgress.objects.filter(learner_key=learner_key).first()
+    day_progress = list(SkillsetProgress.objects.filter(learner_key__startswith=f'{learner_key}:day:'))
+    all_progress = ([progress] if progress else []) + day_progress
     recent_answers = []
-    if progress:
+    latest_progress = max(all_progress, key=lambda item: item.updated_at) if all_progress else None
+    if latest_progress:
         recent_answers = [{
             'question_text': answer.question_text,
             'selected_answer': answer.primary_selected,
@@ -7300,8 +7421,10 @@ def practice_progress(request):
             'explanation': answer.explanation,
             'is_correct': answer.primary_selected == answer.correct_answer,
             'retry_correct': answer.retry_selected == answer.correct_answer,
-        } for answer in progress.answer_records.exclude(primary_selected='').order_by('-id')[:5]]
-    answered_count = (progress.correct_count + progress.wrong_count) if progress else 0
+        } for answer in latest_progress.answer_records.exclude(primary_selected='').order_by('-id')[:5]]
+    answered_count = sum(item.correct_count + item.wrong_count for item in all_progress)
+    correct_count = sum(item.correct_count for item in all_progress)
+    wrong_count = sum(item.wrong_count for item in all_progress)
     published_count = QuizQuestion.objects.filter(
         quiz__quiz_scope='admin_global', quiz__is_published=True,
         quiz__external_source_key__isnull=True,
@@ -7309,20 +7432,22 @@ def practice_progress(request):
     recent_attempt = None
     if answered_count:
         recent_attempt = {
-            'answered_count': min(progress.public_window_answer_count or answered_count, answered_count),
-            'date': progress.public_window_started_at or progress.updated_at,
+            'answered_count': min(latest_progress.public_window_answer_count or (latest_progress.correct_count + latest_progress.wrong_count), answered_count),
+            'date': latest_progress.public_window_started_at or latest_progress.updated_at,
         }
+    level_two = day_status(learner_key, 2, enrolled=bool(student)) if day_progress else {'status': 'available', 'unlock_at': None}
+    recharge = {'locked': bool(level_two['unlock_at']), 'unlock_at': level_two['unlock_at']}
     return Response({
-        'started': bool(progress and (progress.current_question_id or progress.correct_count or progress.wrong_count)),
-        'correct_count': progress.correct_count if progress else 0,
-        'wrong_count': progress.wrong_count if progress else 0,
+        'started': bool(all_progress),
+        'correct_count': correct_count,
+        'wrong_count': wrong_count,
         'answered_count': answered_count,
         'overall_progress_percentage': min(100, round(100 * answered_count / published_count, 1)) if published_count else 0,
-        'accuracy': round(100 * progress.correct_count / answered_count) if answered_count else 0,
+        'accuracy': round(100 * correct_count / answered_count) if answered_count else 0,
         'recent_answers': recent_answers,
         'recent_attempt': recent_attempt,
-        'completed': bool(progress and progress.phase == 'completed'),
-        **public_limit_state(progress),
+        'completed': bool(latest_progress and latest_progress.phase == 'completed'),
+        **(recharge if day_progress else public_limit_state(latest_progress)),
     })
 
 
