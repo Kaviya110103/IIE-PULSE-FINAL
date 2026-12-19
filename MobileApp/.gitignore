@@ -38,6 +38,10 @@ yarn-error.*
 
 app-example
 
+# private Android upload credentials
+credentials.json
+.signing/
+
 # generated native folders
 /ios
 /android

@@ -2,7 +2,7 @@
   "expo": {
     "name": "iiepulse",
     "slug": "iiepulse",
-    "version": "1.1.19",
+    "version": "1.1.21",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "myapp",
@@ -21,7 +21,7 @@
       "usesCleartextTraffic": true,
       "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
-      "versionCode": 30,
+      "versionCode": 32,
       "package": "com.wingroo.iiepulse"
     },
     "web": {
