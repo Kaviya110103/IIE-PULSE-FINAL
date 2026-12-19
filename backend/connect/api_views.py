@@ -7526,9 +7526,9 @@ def public_user_register(request):
     password = str(request.data.get('password', '')).strip() or mobile
     branch = str(request.data.get('branch', '')).strip().lower()
     source = str(request.data.get('source', '')).strip().lower()
-    if branch not in {'100ft', 'hopes', 'kuniyamuthur'}:
+    if branch and branch not in {'100ft', 'hopes', 'kuniyamuthur'}:
         return Response({'error': 'Please choose a valid branch.'}, status=400)
-    if source not in {choice[0] for choice in PublicUser.SOURCE_CHOICES}:
+    if source and source not in {choice[0] for choice in PublicUser.SOURCE_CHOICES}:
         return Response({'error': 'Please choose a valid source.'}, status=400)
 
     if not email or not mobile:
@@ -7559,6 +7559,20 @@ def public_user_register(request):
         username=username,
         password=make_password(password),
     )
+    try:
+        send_email_async(
+            subject='Welcome to IIE Pulse - Your Login Credentials',
+            message=(
+                f'Dear {public_user.name},\n\n'
+                'Your IIE Pulse account is ready.\n\n'
+                f'Username: {email}\nPassword: {password}\n\n'
+                'Please change your password after signing in.\n\n'
+                'IIE Pulse Team'
+            ),
+            recipient_list=[email],
+        )
+    except Exception as mail_error:
+        logger.warning('Public registration email queueing failed for %s: %s', email, mail_error)
     return Response({'success': True, 'data': serialize_public_user(public_user)}, status=201)
 
 
