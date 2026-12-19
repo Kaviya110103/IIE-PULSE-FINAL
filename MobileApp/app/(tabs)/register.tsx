@@ -1,14 +1,15 @@
 import { ThemedText } from "@/components/themed-text";
 import { ThemedView } from "@/components/themed-view";
-import { registerGuest } from "@/services/api";
+import { loginGuest, registerGuest } from "@/services/api";
 import RegistrationConsent from "@/components/RegistrationConsent";
+import { registerPublicPushNotifications } from "@/services/pushNotifications";
+import { showLoginWelcomeNotification } from "@/services/loginWelcomeNotification";
 import { Ionicons } from "@expo/vector-icons";
-import { Picker } from "@react-native-picker/picker";
+import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -24,13 +25,10 @@ type RegisterForm = {
   email: string;
   mobile: string;
   qualification: string;
-  area_of_interest: string;
   pincode: string;
   location: string;
   city: string;
   state: string;
-  branch: string;
-  source: string;
 };
 
 const initialForm: RegisterForm = {
@@ -38,18 +36,15 @@ const initialForm: RegisterForm = {
   email: "",
   mobile: "",
   qualification: "",
-  area_of_interest: "",
   pincode: "",
   location: "",
   city: "",
   state: "",
-  branch: "",
-  source: "",
 };
 
 export default function RegisterScreen() {
+  const router = useRouter();
   const [consent, setConsent] = useState(false);
-  const [consentKey, setConsentKey] = useState(0);
   const [form, setForm] = useState(initialForm);
   const [errorMsg, setErrorMsg] = useState("");
   const [locationHint, setLocationHint] = useState("");
@@ -123,21 +118,23 @@ export default function RegisterScreen() {
   }, [form.pincode]);
 
   const handleSubmit = async () => {
-    if (!consent) { setErrorMsg("Please read and accept both the Privacy Policy and Terms & Conditions."); return; }
+    if (loading) return;
     setErrorMsg("");
+    if (!consent) {
+      setErrorMsg("Please agree to the Privacy Policy and Terms & Conditions.");
+      return;
+    }
+    const fail = (message: string) => setErrorMsg(message);
 
     const cleaned = {
       name: form.name.trim(),
       email: form.email.trim().toLowerCase(),
       mobile: form.mobile.replace(/\D/g, ""),
       qualification: form.qualification.trim(),
-      area_of_interest: form.area_of_interest.trim(),
       pincode: form.pincode.replace(/\D/g, "").slice(0, 6),
       location: form.location.trim(),
       city: form.city.trim(),
       state: form.state.trim(),
-      branch: form.branch.trim(),
-      source: form.source.trim(),
     };
 
     if (
@@ -145,33 +142,30 @@ export default function RegisterScreen() {
       !cleaned.email ||
       !cleaned.mobile ||
       !cleaned.qualification ||
-      !cleaned.area_of_interest ||
       !cleaned.pincode ||
-      !cleaned.location ||
-      !cleaned.branch ||
-      !cleaned.source
+      !cleaned.location
     ) {
-      setErrorMsg("Please fill all fields.");
+      fail("Please fill all fields.");
       return;
     }
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned.email)) {
-      setErrorMsg("Please enter a valid Email ID.");
+      fail("Please enter a valid Email ID.");
       return;
     }
 
     if (!/^\d{10}$/.test(cleaned.mobile)) {
-      setErrorMsg("Please enter a valid 10 digit Mobile Number.");
+      fail("Please enter a valid 10 digit Mobile Number.");
       return;
     }
 
     if (!/^\d{6}$/.test(cleaned.pincode)) {
-      setErrorMsg("Please enter a valid 6 digit Pincode.");
+      fail("Please enter a valid 6 digit Pincode.");
       return;
     }
 
     setLoading(true);
-
+    try {
     const result = await registerGuest({
       legal_accepted: true,
       legal_version: "2026-11-27",
@@ -179,31 +173,29 @@ export default function RegisterScreen() {
       email: cleaned.email,
       mobile: cleaned.mobile,
       qualification: cleaned.qualification,
-      area_of_interest: cleaned.area_of_interest,
       pincode: cleaned.pincode,
       location: cleaned.location,
       city: cleaned.city,
       state: cleaned.state,
-      branch: cleaned.branch,
-      source: cleaned.source,
       username: cleaned.email,
       password: cleaned.mobile,
     });
-
-    setLoading(false);
 
     if (!result.success) {
       setErrorMsg(result.error || "Registration failed.");
       return;
     }
-
-    setForm(initialForm);
-    setConsent(false);
-    setConsentKey(key => key + 1);
-    Alert.alert(
-      "Registration successful",
-      "Use your Email ID as username and Mobile Number as password when you login."
-    );
+    const login = await loginGuest(cleaned.email, cleaned.mobile);
+    if (!login.success) {
+      setErrorMsg("Account created, but sign-in failed. Please log in with your email and mobile number.");
+      return;
+    }
+    void showLoginWelcomeNotification(cleaned.name, false).catch(() => {});
+    if (login.data?.public_session) void registerPublicPushNotifications(login.data.public_session).catch(() => {});
+    router.replace("/dashboard" as any);
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -258,47 +250,6 @@ export default function RegisterScreen() {
               editable={!loading}
             />
             <InputRow
-              label="Area of Interest"
-              icon="code-slash-outline"
-              placeholder="Area of Interest (e.g. Python, Java)"
-              value={form.area_of_interest}
-              onChangeText={(value) => updateField("area_of_interest", value)}
-              editable={!loading}
-            />
-            <Text style={styles.fieldLabel}>Branch</Text>
-            <View style={styles.pickerWrapper}>
-              <Ionicons name="business-outline" size={18} color="#5523D2" />
-              <Picker
-                selectedValue={form.branch}
-                onValueChange={(value) => updateField("branch", value)}
-                enabled={!loading}
-                style={styles.picker}
-              >
-                <Picker.Item label="Choose Branch" value="" />
-                <Picker.Item label="100FT" value="100ft" />
-                <Picker.Item label="Hopes" value="hopes" />
-                <Picker.Item label="Kuniyamuthur" value="kuniyamuthur" />
-              </Picker>
-            </View>
-            <Text style={styles.fieldLabel}>How did you hear about us?</Text>
-            <View style={styles.pickerWrapper}>
-              <Ionicons name="megaphone-outline" size={18} color="#5523D2" />
-              <Picker
-                selectedValue={form.source}
-                onValueChange={(value) => updateField("source", value)}
-                enabled={!loading}
-                style={styles.picker}
-              >
-                <Picker.Item label="Choose Source" value="" />
-                <Picker.Item label="Google" value="google" />
-                <Picker.Item label="Facebook" value="facebook" />
-                <Picker.Item label="Instagram" value="instagram" />
-                <Picker.Item label="LinkedIn" value="linkedin" />
-                <Picker.Item label="Friends" value="friends" />
-                <Picker.Item label="Others" value="others" />
-              </Picker>
-            </View>
-            <InputRow
               label="Pincode"
               icon="location-outline"
               placeholder="Pincode"
@@ -338,20 +289,20 @@ export default function RegisterScreen() {
               </ThemedText>
             </View>
 
-            <RegistrationConsent key={consentKey} onChange={setConsent} />
+            <RegistrationConsent accepted={consent} disabled={loading} onChange={setConsent} />
             {errorMsg ? (
               <ThemedText style={styles.errorText}>{errorMsg}</ThemedText>
             ) : null}
 
             <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ disabled: loading || !consent }}
               onPress={handleSubmit}
-              style={styles.submitButton}
               disabled={loading || !consent}
+              style={[styles.submitButton, (!consent || loading) && { opacity: 0.55 }]}
             >
-              <Ionicons name="checkmark-circle-outline" size={19} color="#fff" />
-              <ThemedText style={styles.buttonText}>
-                {loading ? "Submitting..." : "Submit"}
-              </ThemedText>
+              {loading ? <ActivityIndicator color="#fff" /> : <Ionicons name="checkmark-circle-outline" size={19} color="#fff" />}
+              <ThemedText style={styles.buttonText}>{loading ? "Submitting..." : "Submit"}</ThemedText>
             </Pressable>
           </View>
         </ScrollView>

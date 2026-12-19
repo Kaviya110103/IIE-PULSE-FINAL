@@ -6,7 +6,7 @@ const PRODUCTION_API = "https://iiepulse.indrainstitute.com/api/";
 const LOCAL_WEB_API = "http://127.0.0.1:8000/api/";
 const DEV_LAN_API =
   typeof __DEV__ !== "undefined" && __DEV__
-    ? process.env.EXPO_PUBLIC_LOCAL_API_URL || PRODUCTION_API
+    ? process.env.EXPO_PUBLIC_LOCAL_API_URL || "http://192.168.1.17:8000/api/"
     : "";
 const LOCAL_LAN_API = DEV_LAN_API || PRODUCTION_API;
 const DEFAULT_API =
@@ -251,13 +251,13 @@ export type GuestRegistrationPayload = {
   email: string;
   mobile: string;
   qualification: string;
-  area_of_interest: string;
+  area_of_interest?: string;
   pincode?: string;
   location: string;
   city?: string;
   state?: string;
-  branch: string;
-  source: string;
+  branch?: string;
+  source?: string;
   username?: string;
   password?: string;
 };
