@@ -20,6 +20,7 @@ class CertificateIncompletionTests(TestCase):
         self.publish_url = f'/api/completed-students/{self.completed.pk}/certificate/publish/'
         self.request_url = f'/api/completed-students/{self.completed.pk}/certificate/request/'
         self.checks = dict(payments_completed=True, sessions_completed=True, assessments_completed=True)
+        Courses.objects.create(course_name='Python', course_type='Software', duration='3 months', fee=100)
 
     def request_certificate(self):
         self.client.force_authenticate(self.counselor.user)
@@ -155,7 +156,7 @@ class CertificateIncompletionTests(TestCase):
     def test_existing_completion_request_resolves_owner(self):
         self.student.enrollment_counselor = None
         self.student.save()
-        course = Courses.objects.create(course_name='Python', course_type='Software', duration='1 month', fee=100)
+        course = Courses.objects.get(course_name='Python')
         batch = Batches.objects.create(batch_number='B1', course_name=course, faculty=self.other, start_date=date(2026, 1, 1), end_date=date(2026, 2, 1))
         SessionCompletionRequest.objects.create(student=self.student, batch=batch, trainer=self.other, counselor=self.counselor, topics_covered='All')
         self.assertEqual(self.create_report().status_code, 201)
