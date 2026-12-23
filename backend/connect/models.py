@@ -319,6 +319,13 @@ class StudentCourseEnrollment ( models.Model ) :
     course_fee = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     eligible_discount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     actual_fee = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    registration_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    payment_plan = models.CharField(max_length=20, default='legacy')
+    installment_1_amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    installment_1_due_date = models.DateField(null=True, blank=True)
+    installment_2_amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    installment_2_due_date = models.DateField(null=True, blank=True)
+    installment_3_due_date = models.DateField(null=True, blank=True)
     enrolled_at = models.DateTimeField ( auto_now_add = True )
     updated_at = models.DateTimeField ( auto_now = True )
 
@@ -1797,6 +1804,25 @@ class CertificateIncompletion(models.Model):
         ordering = ['-reported_at', '-id']
 
 
+class CertificateGenerationRequest(models.Model):
+    completed_student = models.OneToOneField(
+        CompletedStudent,
+        on_delete=models.CASCADE,
+        related_name='certificate_request',
+    )
+    counselor = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name='certificate_generation_requests')
+    requested_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='certificate_generation_requests')
+    payments_completed = models.BooleanField(default=False)
+    sessions_completed = models.BooleanField(default=False)
+    assessments_completed = models.BooleanField(default=False)
+    requested_at = models.DateTimeField(auto_now_add=True)
+    processed_at = models.DateTimeField(null=True, blank=True)
+    processed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='processed_certificate_requests')
+
+    class Meta:
+        ordering = ['-requested_at', '-id']
+
+
 class ReassignedStudentRecord(models.Model):
     """Immutable snapshot of a student's trainer progress at reassignment time."""
 
@@ -1960,6 +1986,13 @@ class FeePayment(models.Model):
     amount_paid = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     balance = models.DecimalField(max_digits=10, decimal_places=2)
     is_fully_paid = models.BooleanField(default=False)
+    registration_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    payment_plan = models.CharField(max_length=20, default='legacy')
+    installment_1_amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    installment_1_due_date = models.DateField(null=True, blank=True)
+    installment_2_amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    installment_2_due_date = models.DateField(null=True, blank=True)
+    installment_3_due_date = models.DateField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -1992,6 +2025,7 @@ class FeePaymentRequest(models.Model):
     student = models.ForeignKey(Students, on_delete=models.CASCADE, related_name='payment_requests')
     fee_payment = models.ForeignKey(FeePayment, on_delete=models.CASCADE, related_name='requests')
     amount = models.DecimalField(max_digits=10, decimal_places=2)
+    installment_number = models.PositiveSmallIntegerField(null=True, blank=True)
     payment_mode = models.CharField(max_length=50, default='cash')
     notes = models.TextField(blank=True)
     screenshot = models.ImageField(upload_to='fee_screenshots/', null=True, blank=True)  # ← ADD

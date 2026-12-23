@@ -5,7 +5,7 @@ from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import Batches, CertificateIncompletion, CompletedStudent, Courses, Employee, SessionCompletionRequest, Students
+from .models import Batches, CertificateGenerationRequest, CertificateIncompletion, CompletedStudent, Courses, Employee, SessionCompletionRequest, Students
 
 
 class CertificateIncompletionTests(TestCase):
@@ -18,7 +18,12 @@ class CertificateIncompletionTests(TestCase):
         self.completed = CompletedStudent.objects.create(original_student_id=str(self.student.pk), student_id='ST1', email=self.student.email, first_name='Student', date_of_birth=date(2000, 1, 1), branch='100ft', batch_number='B1', batch_id='1', batch_start_date=date(2026, 1, 1), batch_end_date=date(2026, 2, 1), course_name='Python')
         self.url = '/api/certificate-incompletion/'
         self.publish_url = f'/api/completed-students/{self.completed.pk}/certificate/publish/'
+        self.request_url = f'/api/completed-students/{self.completed.pk}/certificate/request/'
         self.checks = dict(payments_completed=True, sessions_completed=True, assessments_completed=True)
+
+    def request_certificate(self):
+        self.client.force_authenticate(self.counselor.user)
+        return self.client.post(self.request_url, self.checks, format='json')
 
     def employee(self, name, designation='counselor'):
         user = User.objects.create_user(name)
@@ -54,6 +59,8 @@ class CertificateIncompletionTests(TestCase):
         self.client.force_authenticate(self.admin)
         for key in self.checks:
             self.assertEqual(self.client.post(self.publish_url, {**self.checks, key: False}, format='json').status_code, 400)
+        self.request_certificate()
+        self.client.force_authenticate(self.admin)
         self.assertEqual(self.client.post(self.publish_url, self.checks, format='json').status_code, 200)
         item = self.client.get(self.url).data[0]
         self.assertEqual(item['status'], 'resolved')
@@ -62,7 +69,31 @@ class CertificateIncompletionTests(TestCase):
 
     def test_no_report_allows_publication(self):
         self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.post(self.publish_url, self.checks, format='json').status_code, 400)
+        self.assertEqual(self.request_certificate().status_code, 201)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.post(self.publish_url, {}, format='json').status_code, 200)
+
+    def test_admin_cannot_bypass_missing_counselor_checks(self):
+        self.request_certificate()
+        CertificateGenerationRequest.objects.update(payments_completed=False)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.post(self.publish_url, self.checks, format='json').status_code, 400)
+
+    def test_certificate_request_requires_counselor_checks_and_is_idempotent(self):
+        self.client.force_authenticate(self.counselor.user)
+        self.assertEqual(self.client.post(self.request_url, {}, format='json').status_code, 400)
+        first = self.client.post(self.request_url, self.checks, format='json')
+        self.assertEqual(first.status_code, 201, first.data)
+        self.assertEqual(CertificateGenerationRequest.objects.count(), 1)
+        second = self.client.post(self.request_url, self.checks, format='json')
+        self.assertEqual(second.status_code, 201, second.data)
+        self.assertEqual(CertificateGenerationRequest.objects.count(), 1)
+        self.client.force_authenticate(self.admin)
+        completed = self.client.get('/api/completed-students/').data['results'][0]
+        self.assertEqual(completed['certificate_request']['id'], first.data['certificate_request']['id'])
         self.assertEqual(self.client.post(self.publish_url, self.checks, format='json').status_code, 200)
+        self.assertIsNotNone(CertificateGenerationRequest.objects.get().processed_at)
 
     def test_every_report_must_be_answered(self):
         self.create_report()
@@ -71,7 +102,24 @@ class CertificateIncompletionTests(TestCase):
         report.reply = 'Done'
         report.replied_at = timezone.now()
         report.save()
+        self.request_certificate()
+        self.client.force_authenticate(self.admin)
         self.assertEqual(self.client.post(self.publish_url, self.checks, format='json').status_code, 400)
+
+    def test_issued_certificate_can_be_requested_without_resetting_issue_date(self):
+        issued_at = timezone.now()
+        self.completed.certificate_generated_at = issued_at
+        self.completed.save(update_fields=['certificate_generated_at'])
+        self.assertEqual(self.request_certificate().status_code, 201)
+        certificate_request = CertificateGenerationRequest.objects.get()
+        self.assertIsNone(certificate_request.processed_at)
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(self.publish_url, self.checks, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.completed.refresh_from_db()
+        certificate_request.refresh_from_db()
+        self.assertEqual(self.completed.certificate_generated_at, issued_at)
+        self.assertIsNotNone(certificate_request.processed_at)
 
     def test_role_and_input_validation(self):
         self.assertIn(self.client.get(self.url).status_code, (401, 403))
