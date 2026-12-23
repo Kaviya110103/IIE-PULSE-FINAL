@@ -47,7 +47,7 @@ import PyPDF2
 from django.db import transaction  # Add this at the top of your views.py
 from django.core import signing
 from django.utils.crypto import salted_hmac
-from django.core.cache import cache
+from django.core.cache import cache, caches
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.http import FileResponse, HttpResponse
@@ -8503,7 +8503,7 @@ def staff_mark_session_complete(request, session_id):
             return Response({'error': 'This batch was reassigned. Previous trainers can view history but cannot update logsheet progress.'}, status=403)
 
         with transaction.atomic():
-            targets = _complete_parallel_course_session(session, emp, request.user)
+            targets = _complete_batch_session(session, emp, request.user)
         source_session = next((target for target in targets if target.pk == session.pk), session)
         notified_students = sum(
             active_students_for_batch(target.batch).count()
@@ -8513,8 +8513,7 @@ def staff_mark_session_complete(request, session_id):
         return Response({
             'success': True,
             'message': (
-                f'Session {session.session_number} marked complete across '
-                f'{len(targets)} shared course batch(es). '
+                f'Session {session.session_number} marked complete in this batch. '
                 f'{notified_students} students notified.'
             ),
             'session': CourseSessionSerializer(source_session).data,
@@ -8535,8 +8534,8 @@ def staff_unmark_session(request, session_id):
         if not _has_active_batch_control(session.batch, emp):
             return Response({'error': 'This batch was reassigned. Previous trainers can view history but cannot update logsheet progress.'}, status=403)
         with transaction.atomic():
-            batch_ids = {b.pk for b in _parallel_course_batches(session.batch)} | {session.batch_id}
-            targets = CourseSession.objects.filter(batch_id__in=batch_ids, session_number=session.session_number)
+            batch_ids = {session.batch_id}
+            targets = CourseSession.objects.select_for_update().filter(pk=session.pk)
             ids = list(targets.values_list('pk', flat=True))
             targets.update(staff_completed=False, completed_date=None, completed_by=None)
             DailySessionCompletion.objects.filter(session_id__in=ids).update(completed=False, completed_at=None)
@@ -13331,20 +13330,11 @@ def sync_missing_sessions_from_logsheet(batch, debug=False, prefer_course_logshe
     return len(new_sessions)
 
 
-def _complete_parallel_course_session(source_session, employee, actor_user):
-    """Reflect one course-logsheet completion in every parallel batch.
-
-    CourseSession remains batch-owned for backwards-compatible student
-    progress, attendance and reporting.  Matching sessions are synchronized by
-    session number so a single shared course logsheet has one completion state
-    across all trainers and timings.
-    """
+def _complete_batch_session(source_session, employee, actor_user):
+    """Complete only the selected batch-owned session, never course peers."""
     completed_at = timezone.now()
-    batches = _parallel_course_batches(source_session.batch)
-    batch_ids = [batch.id for batch in batches]
     targets = list(CourseSession.objects.select_for_update().filter(
-        batch_id__in=batch_ids,
-        session_number=source_session.session_number,
+        pk=source_session.pk,
     ).select_related('batch'))
 
     # A course session sheet is created when the batch/logsheet is created.
@@ -15959,7 +15949,7 @@ IIE Pulse Team
         logger.exception('Unexpected password reset email failure for %s', email)
         return Response({'error': 'Unable to send OTP right now. Please try again later.'}, status=502)
 
-    cache.set(f'password_reset_otp_{email}', {
+    caches['password_reset'].set(f'password_reset_otp_{email}', {
         'otp': otp,
         'account_type': account_type,
         'account_id': public_user.id if public_user else user.id,
@@ -15988,7 +15978,7 @@ def reset_password(request):
     if not all([email, otp, new_password]):
         return Response({'error': 'All fields are required'}, status=400)
 
-    cached_state = cache.get(f'password_reset_otp_{email}')
+    cached_state = caches['password_reset'].get(f'password_reset_otp_{email}')
 
     if not cached_state:
         logger.info('Password reset attempted with expired/missing OTP for %s', email)
@@ -16007,12 +15997,12 @@ def reset_password(request):
             id=account_id,
         ).filter(Q(email__iexact=email) | Q(username__iexact=email)).first()
         if not public_user:
-            cache.delete(f'password_reset_otp_{email}')
+            caches['password_reset'].delete(f'password_reset_otp_{email}')
             return Response({'error': 'Public user account not found for this reset request'}, status=404)
     else:
         user = User.objects.filter(id=account_id).first()
         if not user:
-            cache.delete(f'password_reset_otp_{email}')
+            caches['password_reset'].delete(f'password_reset_otp_{email}')
             logger.warning('Password reset OTP state referenced missing user for %s', email)
             return Response({'error': 'User not found'}, status=404)
 
@@ -16045,7 +16035,7 @@ def reset_password(request):
     else:
         user.set_password(new_password)
         user.save()
-    cache.delete(f'password_reset_otp_{email}')
+    caches['password_reset'].delete(f'password_reset_otp_{email}')
     logger.info('Password reset completed successfully for account_type=%s email=%s', account_type, email)
 
     return Response({'message': 'Password reset successfully'})
@@ -16213,7 +16203,7 @@ def admin_fee_list(request):
             if pending_request or fee.balance <= 0:
                 next_installment = None
             first_amount = fee.installment_1_amount or Decimal('0')
-            second_amount = (fee.installment_2_amount or Decimal('0')) + max(first_amount - approved.get(1, Decimal('0')), Decimal('0')) if 1 in approved else fee.installment_2_amount or Decimal('0')
+            second_amount = max((fee.installment_2_amount or Decimal('0')) + first_amount - approved[1], Decimal('0')) if 1 in approved else fee.installment_2_amount or Decimal('0')
             amounts = (first_amount, second_amount, fee.balance if 2 in approved else Decimal('0'))
             dates = (fee.installment_1_due_date, fee.installment_2_due_date, fee.installment_3_due_date)
             installments = [{'number': n, 'amount': float(amounts[n - 1]), 'due_date': dates[n - 1], 'status': 'approved' if n in approved else 'pending' if pending_request and n == next((i for i in (1, 2, 3) if i not in approved), None) else 'available' if n == next_installment else 'locked'} for n in (1, 2, 3)]
@@ -16738,12 +16728,8 @@ def create_fee_payment_request(request, fee_id):
             if fee.payment_plan == 'full' or requested_number == 3:
                 if amount != fee.balance:
                     return Response({'error': 'Final payment must settle the full remaining balance.'}, status=400)
-            else:
-                expected = fee.installment_1_amount or Decimal('0') if requested_number == 1 else fee.installment_2_amount or Decimal('0')
-                if requested_number == 2 and 1 in approved:
-                    expected += max((fee.installment_1_amount or Decimal('0')) - approved[1], Decimal('0'))
-                if amount > expected:
-                    return Response({'error': 'Amount exceeds this installment.'}, status=400)
+            # Earlier installments may pay ahead up to the outstanding balance.
+            # The balance limit above still prevents overpayment.
             if requested_number == 3:
                 third_due = parse_date(str(request.data.get('installment_3_due_date') or ''))
                 if not third_due or third_due < timezone.localdate():

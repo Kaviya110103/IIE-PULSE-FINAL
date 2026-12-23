@@ -8,6 +8,15 @@ from datetime import date
 from django.core.validators import FileExtensionValidator
 
 
+class PasswordResetCacheEntry(models.Model):
+    cache_key = models.CharField(max_length=255, primary_key=True)
+    value = models.TextField()
+    expires = models.DateTimeField(db_index=True)
+
+    class Meta:
+        db_table = 'password_reset_cache'
+
+
 class Courses(models.Model):
     course_name = models.CharField(max_length=255, unique=True)
     course_type = models.CharField(max_length=100, blank=True, null=True)
