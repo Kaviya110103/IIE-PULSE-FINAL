@@ -1776,6 +1776,8 @@ class CompletedStudent(models.Model):
     completion_report = models.FileField(upload_to='completed_reports/', null=True, blank=True)
     report_snapshot = models.JSONField(null=True, blank=True)
     certificate_generated_at = models.DateTimeField(null=True, blank=True)
+    certificate_course_duration = models.CharField(max_length=100, blank=True, default='')
+    certificate_total_hours = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     
     # Metadata
     created_at = models.DateTimeField(auto_now_add=True)

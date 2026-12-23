@@ -15396,34 +15396,12 @@ def _completion_certificate_response(request, completed_student):
         initial = last[0].upper()
         return f'{first} {initial}.'
 
-    def _session_hours(timing):
-        value = str(timing or '')
-        ranges = re.findall(r'(\d{1,2})(?::(\d{2}))?\s*(AM|PM)', value, re.IGNORECASE)
-        if len(ranges) >= 2:
-            def to_minutes(item):
-                hour, minute, suffix = item
-                hour = int(hour) % 12 + (12 if suffix.upper() == 'PM' else 0)
-                return hour * 60 + int(minute or 0)
-            duration = to_minutes(ranges[1]) - to_minutes(ranges[0])
-            if duration <= 0:
-                duration += 24 * 60
-            return duration / 60
-        key = value.lower()
-        if 'weekend' in key:
-            return 14
-        if any(slot in key for slot in ('morning', 'afternoon', 'evening')):
-            return 2
-        return 0
-
-    session_count = CourseSession.objects.filter(batch=batch).count() if batch else 0
-    session_count = session_count or int(completed_student.total_sessions_count or 0)
-    timing = batch.batch_timing if batch else ''
-    total_hours = _session_hours(timing) * session_count
-    if total_hours <= 0:
-        return Response({
-            'error': 'Certificate hours cannot be verified from the stored batch schedule and session count.'
-        }, status=409)
-    hours_text = str(int(total_hours)) if float(total_hours).is_integer() else f'{total_hours:.1f}'
+    from .certificate_duration import certificate_duration
+    try:
+        _, total_hours = certificate_duration(completed_student, batch)
+    except ValueError as exc:
+        return Response({'error': str(exc)}, status=409)
+    hours_text = format(total_hours.normalize(), 'f')
     student_name = _name_with_initial(completed_student.first_name, completed_student.last_name)
     course_name = (completed_student.course_name or completed_student.course or (batch.course_name.course_name if batch and batch.course_name else 'Course')).strip()
     mentor_name = (completed_student.faculty_name or '').strip()
@@ -15747,6 +15725,15 @@ def publish_completion_certificate(request, student_id):
         return Response({'error': 'The assigned counselor must reply to all open incompletion reports before issuing the certificate.'}, status=400)
 
     newly_generated = not completed_student.certificate_generated_at
+    from .certificate_duration import certificate_duration
+    try:
+        duration, total_hours = certificate_duration(completed_student, _completed_report_batch(completed_student))
+    except ValueError as exc:
+        return Response({'error': str(exc)}, status=409)
+    if completed_student.certificate_total_hours is None:
+        completed_student.certificate_course_duration = duration
+        completed_student.certificate_total_hours = total_hours
+        completed_student.save(update_fields=['certificate_course_duration', 'certificate_total_hours'])
     certificate_request.processed_at = timezone.now()
     certificate_request.processed_by = request.user
     certificate_request.save(update_fields=['processed_at', 'processed_by'])

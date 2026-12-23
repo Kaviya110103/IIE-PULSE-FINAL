@@ -783,6 +783,9 @@ export function StudentsList({ adminView = true }) {
         .counselor-students-list .ls-table th:nth-child(2){width:15%}
         .counselor-students-list .ls-table th:last-child{width:90px}
         .counselor-students-list .ls-table .ls-btn-icon{width:32px;height:32px;padding:0;justify-content:center;flex-shrink:0}
+        .counselor-students-list td[data-label="Batch"]{overflow:hidden}
+        .counselor-students-list .student-batch-label{display:block;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .counselor-students-list .student-batch-label .ls-badge{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
         @media(max-width:1200px){
           .counselor-students-list .ls-table thead{display:none}
           .counselor-students-list .ls-table,.counselor-students-list .ls-table tbody{display:block}
@@ -866,7 +869,7 @@ export function StudentsList({ adminView = true }) {
                     <td data-label="Batch">
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, minWidth: 115 }}>
                         {batchCodesForStudent(s).length
-                          ? batchCodesForStudent(s).map(code => <Badge key={code} text={code} variant="info" />)
+                          ? batchCodesForStudent(s).map(code => <span key={code} className="student-batch-label" title={code}><Badge text={code} variant="info" /></span>)
                           : <Badge text="—" />}
                       </div>
                     </td>
