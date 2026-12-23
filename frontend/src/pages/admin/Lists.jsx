@@ -985,6 +985,7 @@ function StudentForm({ item, publicUser, courses, counselorBranch, onClose, onSa
     })
     return values
   })
+  const [paymentPlans, setPaymentPlans] = useState({})
   const [photo, setPhoto] = useState(null)
   const [saving, setSaving] = useState(false)
   const f = (k, v) => setForm(p => ({ ...p, [k]: v }))
@@ -1065,6 +1066,9 @@ function StudentForm({ item, publicUser, courses, counselorBranch, onClose, onSa
     const discount = feeValue(adjustment.eligible_discount)
     return Math.max(baseFee - discount, 0)
   }
+  const today = new Date().toLocaleDateString('en-CA')
+  const planFor = id => paymentPlans[String(id)] || { registration_amount: '', payment_plan: 'installments', installment_1_due_date: '', installment_2_due_date: '', full_amount: '' }
+  const updatePlan = (id, key, value) => setPaymentPlans(prev => ({ ...prev, [String(id)]: { ...planFor(id), [key]: value } }))
 
   const selectedCourseIds = courseIds.filter(Boolean)
   const selectedCourses = selectedCourseIds
@@ -1139,6 +1143,15 @@ function StudentForm({ item, publicUser, courses, counselorBranch, onClose, onSa
           eligible_discount: discount,
           actual_fee: Math.max(baseFee - discount, 0),
         }
+        if (!isEdit) {
+          const plan = planFor(id)
+          const remainingCents = Math.round((baseFee - discount - feeValue(plan.registration_amount)) * 100)
+          if (remainingCents < 0) throw new Error('Registration cannot exceed actual course fee')
+          if (plan.payment_plan === 'full' && Math.round(feeValue(plan.full_amount) * 100) !== remainingCents) throw new Error('Full payment amount must equal the remaining fee')
+          if (remainingCents > 0 && (!plan.installment_1_due_date || plan.installment_1_due_date < today)) throw new Error('Choose a current or future first payment due date')
+          if (plan.payment_plan === 'installments' && remainingCents > 0 && (!plan.installment_2_due_date || plan.installment_2_due_date < plan.installment_1_due_date)) throw new Error('Choose a second due date on or after the first')
+          Object.assign(feePayload[id], { ...plan, registration_amount: feeValue(plan.registration_amount), installment_1_amount: plan.payment_plan === 'full' ? remainingCents / 100 : Math.floor(remainingCents / 2) / 100 })
+        }
       })
       fd.append('course_fee_overrides', JSON.stringify(feePayload))
       if (!isEdit && publicUser?.id) fd.append('public_user_id', String(publicUser.id))
@@ -1155,7 +1168,7 @@ function StudentForm({ item, publicUser, courses, counselorBranch, onClose, onSa
     } catch (err) {
       const d = err.response?.data || {}
       const firstValidationError = Object.values(d).flat().find(value => typeof value === 'string')
-      toast.error(d.error || d.detail || firstValidationError || 'Save failed')
+      toast.error(d.error || d.detail || firstValidationError || err.message || 'Save failed')
     } finally { setSaving(false) }
   }
 
@@ -1219,8 +1232,13 @@ function StudentForm({ item, publicUser, courses, counselorBranch, onClose, onSa
                   <i className="fas fa-plus" /> Add Course
                 </button>
               </div>
-              {selectedCourses.length > 0 && (
-                <div style={{ display: 'grid', gap: 10, marginTop: 12 }}>
+              {courses.length === 0 && (
+                <span className="ls-hint" style={{ color: T.rose, marginTop: 4, display: 'block' }}>No courses found. Please add courses in Admin Courses.</span>
+              )}
+            </FG>
+            {selectedCourses.length > 0 && <section style={{ marginBottom: 18 }}>
+              <h3 style={{ margin: '0 0 12px', color: T.navy }}>Course Fee</h3>
+                <div style={{ display: 'grid', gap: 10 }}>
                   {selectedCourses.map(c => {
                     const baseFee = feeValue(feeAdjustments[String(c.id)]?.course_fee || c.fee)
                     const discount = feeValue(feeAdjustments[String(c.id)]?.eligible_discount)
@@ -1251,17 +1269,43 @@ function StudentForm({ item, publicUser, courses, counselorBranch, onClose, onSa
                             placeholder="Enter discount amount"
                           />
                         </label>
+                        {!isEdit && (() => {
+                          const plan = planFor(c.id)
+                          const remainingCents = Math.max(0, Math.round((actualFee - feeValue(plan.registration_amount)) * 100))
+                          const firstAmount = Math.floor(remainingCents / 2) / 100
+                          const secondAmount = (remainingCents - Math.floor(remainingCents / 2)) / 100
+                          return <div style={{ display: 'grid', gap: 10, marginTop: 12 }}>
+                            <div className="ls-row-grid-2">
+                              <label style={{ display: 'grid', gap: 5 }}>Registration amount<Inp type="number" min="0" max={actualFee} step="1" value={plan.registration_amount} onChange={e => updatePlan(c.id, 'registration_amount', e.target.value === '' ? '' : String(Math.max(0, Math.trunc(Number(e.target.value) || 0))))} /></label>
+                              <div style={{ alignSelf: 'end', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 42, padding: '0 12px', border: `1px solid ${T.border}`, borderRadius: 8, background: 'white' }}>
+                                <span style={{ color: T.slate, fontSize: 13, fontWeight: 700 }}>Balance</span>
+                                <strong style={{ color: T.navy, fontSize: 16, fontVariantNumeric: 'tabular-nums' }}>₹{(remainingCents / 100).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</strong>
+                              </div>
+                            </div>
+                            <div>
+                              <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Payment schedule</div>
+                              <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap' }}>
+                                {[['full', 'Full payment'], ['installments', 'Installments']].map(([value, label]) => <label key={value} style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input type="radio" name={`payment-plan-${c.id}`} checked={plan.payment_plan === value} onChange={() => updatePlan(c.id, 'payment_plan', value)} />{label}</label>)}
+                              </div>
+                            </div>
+                            {plan.payment_plan === 'full' ? <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1fr)', gap: 12, alignItems: 'end' }}>
+                              <label style={{ display: 'grid', gap: 6, minWidth: 0, fontWeight: 700 }}>Full payment amount<Inp type="number" min="0" step="0.01" value={plan.full_amount} onChange={e => updatePlan(c.id, 'full_amount', e.target.value)} placeholder={(remainingCents / 100).toFixed(2)} required /></label>
+                              <label style={{ display: 'grid', gap: 6, minWidth: 0, fontWeight: 700 }}>Due date<Inp type="date" min={today} value={plan.installment_1_due_date} onChange={e => updatePlan(c.id, 'installment_1_due_date', e.target.value)} required={remainingCents > 0} /></label>
+                            </div> : <div style={{ display: 'grid', gap: 8 }}>
+                              {[{ number: 1, amount: firstAmount, due: plan.installment_1_due_date, min: today, key: 'installment_1_due_date' },
+                                { number: 2, amount: secondAmount, due: plan.installment_2_due_date, min: plan.installment_1_due_date || today, key: 'installment_2_due_date' }].map(row => <div key={row.number} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(170px, .9fr)', gap: 14, alignItems: 'center', padding: '12px 14px', border: `1px solid ${T.border}`, borderLeft: `4px solid ${row.number === 1 ? T.sage : T.navy}`, borderRadius: 8, background: 'white' }}>
+                                <div style={{ minWidth: 0 }}><div style={{ fontSize: 11, color: T.slate, fontWeight: 800, textTransform: 'uppercase' }}>Installment {row.number}</div><div style={{ color: T.navy, fontSize: 18, fontWeight: 900, marginTop: 3 }}>₹{row.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div></div>
+                                <label style={{ display: 'grid', gap: 5, minWidth: 0, fontSize: 12, fontWeight: 700, color: T.slate }}>Due date<Inp type="date" min={row.min} value={row.due} onChange={e => updatePlan(c.id, row.key, e.target.value)} required={remainingCents > 0} /></label>
+                              </div>)}
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', borderRadius: 8, background: 'rgba(244,169,64,.1)', color: T.slate }}><i className="fas fa-hourglass-half" style={{ color: T.amber }} /><span><strong style={{ color: T.navy }}>Installment 3</strong> · Available only if balance remains after installment 2.</span></div>
+                            </div>}
+                          </div>
+                        })()}
                       </div>
                     )
                   })}
                 </div>
-              )}
-              {courses.length === 0 && (
-                <span className="ls-hint" style={{ color: T.rose, marginTop: 4, display: 'block' }}>
-                  <i className="fas fa-exclamation-triangle" /> No courses found. Please add courses in Admin → Courses.
-                </span>
-              )}
-            </FG>
+              </section>}
             <FG label="Branch" required>
               <Sel value={form.branch} onChange={e => handleBranchChange(e.target.value)} required>
                 <option value="" disabled>Select Branch</option>

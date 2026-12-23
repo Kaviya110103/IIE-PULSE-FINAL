@@ -61,7 +61,7 @@ import requests
 import shutil
 import subprocess
 import tempfile
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 
 # Logger for exception capture
 logger = logging.getLogger(__name__)
@@ -198,7 +198,7 @@ from .models import (
     CourseSession, DailySessionCompletion, StudentSessionStatus, Student_Session_Progress, DoubtResponse, SessionNotification,
     Announcement, CounselorAnnouncement, CounselorLeaveRequest, CounselorSupportRequest,
     Quiz, QuizQuestion, QuizAttempt, QuizAnswer,
-    CompletedStudent, ReassignedStudentRecord, SessionCompletionRequest, TestResult, FeePayment, FeeTransaction, FeePaymentRequest,
+    CompletedStudent, CertificateGenerationRequest, ReassignedStudentRecord, SessionCompletionRequest, TestResult, FeePayment, FeeTransaction, FeePaymentRequest,
     GalleryItem, AwardItem, CourseOffer, CourseOfferInterest, VlogItem, NewsItem, CalendarEvent, Referral,
     PublicUser, PublicUserActivity, PublicPracticeResult,
     StudentChallenge, StudentChallengeDay,
@@ -2585,11 +2585,37 @@ def _course_enrollment_fee_defaults(course, fee_overrides=None):
         raise ValueError(f"Discount cannot be greater than {course.course_name} course fee.")
 
     actual_fee = course_fee - eligible_discount
-    return {
+    defaults = {
         'course_fee': course_fee,
         'eligible_discount': eligible_discount,
         'actual_fee': actual_fee,
     }
+    if 'payment_plan' not in override:
+        return defaults
+    plan = override.get('payment_plan')
+    if plan not in ('full', 'installments'):
+        raise ValueError('Choose full payment or installments.')
+    registration = _decimal_amount(override.get('registration_amount'), '0')
+    if registration < 0 or registration > actual_fee:
+        raise ValueError('Registration amount must be between zero and actual course fee.')
+    if registration != registration.to_integral_value():
+        raise ValueError('Registration amount must be a whole rupee amount.')
+    remaining = actual_fee - registration
+    first_due = parse_date(str(override.get('installment_1_due_date') or ''))
+    second_due = parse_date(str(override.get('installment_2_due_date') or '')) if plan == 'installments' else None
+    today = timezone.localdate()
+    if remaining > 0 and (not first_due or first_due < today):
+        raise ValueError('Choose a current or future first payment due date.')
+    if plan == 'installments' and remaining > 0 and (not second_due or second_due < today or second_due < first_due):
+        raise ValueError('Choose a current or future second installment due date after the first.')
+    first = remaining if plan == 'full' else (remaining / 2).quantize(Decimal('0.01'), rounding=ROUND_DOWN)
+    if plan == 'full' and _decimal_amount(override.get('installment_1_amount'), '0') != remaining:
+        raise ValueError('Full payment must equal the fee remaining after registration.')
+    defaults.update({'registration_amount': registration, 'payment_plan': plan,
+        'installment_1_amount': first, 'installment_1_due_date': first_due,
+        'installment_2_amount': remaining - first if plan == 'installments' else None,
+        'installment_2_due_date': second_due, 'installment_3_due_date': None})
+    return defaults
 
 
 def _sync_student_course_enrollments(student, course_ids, actor=None, allow_empty=False, fee_overrides=None):
@@ -3886,16 +3912,26 @@ def assign_staff_to_student(request, student_id):
                 if course_fee is None:
                     course_fee = batch.course_name.fee if batch.course_name and batch.course_name.fee else 0
                 if course_fee:
+                    registration = course_enrollment.registration_amount if course_enrollment.payment_plan != 'legacy' else Decimal('0')
                     fee_payment, created = FeePayment.objects.get_or_create(
                         student=student,
                         batch=batch,
                         defaults={
                             'total_fee': course_fee,
-                            'amount_paid': 0,
-                            'balance': course_fee,
+                            'amount_paid': registration,
+                            'balance': Decimal(str(course_fee)) - registration,
                             'is_fully_paid': False,
+                            'registration_amount': registration,
+                            'payment_plan': course_enrollment.payment_plan,
+                            'installment_1_amount': course_enrollment.installment_1_amount,
+                            'installment_1_due_date': course_enrollment.installment_1_due_date,
+                            'installment_2_amount': course_enrollment.installment_2_amount,
+                            'installment_2_due_date': course_enrollment.installment_2_due_date,
                         }
                     )
+                    if created and registration > 0:
+                        FeeTransaction.objects.create(fee_payment=fee_payment, amount=registration,
+                            payment_mode='cash', notes='Registration payment at enrollment', collected_by=request.user)
                     if not created and fee_payment.amount_paid == 0 and fee_payment.total_fee != course_fee:
                         fee_payment.total_fee = course_fee
                         fee_payment.save(update_fields=['total_fee', 'balance', 'is_fully_paid', 'updated_at'])
@@ -8998,10 +9034,20 @@ class CompletedStudentListView(generics.ListAPIView):
 
             serializer = self.get_serializer(completed_rows, many=True)
             data = serializer.data
+            certificate_requests = CertificateGenerationRequest.objects.filter(
+                completed_student_id__in=[row.id for row in completed_rows]
+            ).select_related('counselor').in_bulk(field_name='completed_student_id')
             for row, payload in zip(completed_rows, data):
                 payload['present_count'] = getattr(row, '_present_count', 0)
                 payload['total_attendance'] = getattr(row, '_total_attendance', 0)
                 payload['absent_count'] = getattr(row, '_absent_count', 0)
+                certificate_request = certificate_requests.get(row.id)
+                payload['certificate_request'] = ({
+                    'id': certificate_request.id,
+                    'requested_at': certificate_request.requested_at,
+                    'processed_at': certificate_request.processed_at,
+                    'counselor_name': certificate_request.counselor.first_name,
+                } if certificate_request else None)
             if page is not None:
                 return self.get_paginated_response(data)
             return Response(data)
@@ -14895,7 +14941,9 @@ def _completion_report_payload(completed_student=None, *, student=None, batch=No
     amount_paid = sum(item['amount_paid'] for item in fee_rows)
     pending_balance = sum(item['balance'] for item in fee_rows)
     attendance_qs = StudentAttendance.objects.filter(student=student)
-    if batch:
+    if batch and batch.course_name_id:
+        attendance_qs = attendance_qs.filter(batch__course_name_id=batch.course_name_id)
+    elif batch:
         attendance_qs = attendance_qs.filter(batch=batch)
     attendance_qs = attendance_qs.order_by('-date', '-id')
     attendance = _attendance_day_summary(attendance_qs)
@@ -15381,6 +15429,10 @@ def _completion_certificate_response(request, completed_student):
     session_count = session_count or int(completed_student.total_sessions_count or 0)
     timing = batch.batch_timing if batch else ''
     total_hours = _session_hours(timing) * session_count
+    if total_hours <= 0:
+        return Response({
+            'error': 'Certificate hours cannot be verified from the stored batch schedule and session count.'
+        }, status=409)
     hours_text = str(int(total_hours)) if float(total_hours).is_integer() else f'{total_hours:.1f}'
     student_name = _name_with_initial(completed_student.first_name, completed_student.last_name)
     course_name = (completed_student.course_name or completed_student.course or (batch.course_name.course_name if batch and batch.course_name else 'Course')).strip()
@@ -15604,8 +15656,80 @@ def generate_completion_certificate(request, student_id):
             return Response({'error': 'You can only view your own certificate.'}, status=403)
         if not completed_student.certificate_generated_at:
             return Response({'error': 'Your certificate will be available after it is generated by an administrator.'}, status=404)
+    elif not (request.user.is_staff or request.user.is_superuser):
+        counselor = Employee.objects.filter(user=request.user, designation__iexact='counselor').first()
+        if (not counselor or not completed_student.certificate_generated_at
+                or not str(counselor.branch or '').strip()
+                or str(counselor.branch).strip().lower() != str(completed_student.branch or '').strip().lower()):
+            return Response({'error': 'Only issued certificates from your branch can be viewed.'}, status=403)
     response = _completion_certificate_response(request, completed_student)
     return _mobile_pdf_preview(response) if request.query_params.get('preview') == '1' else response
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@transaction.atomic
+def request_completion_certificate(request, student_id):
+    try:
+        completed_student = CompletedStudent.objects.select_for_update().get(
+            id=student_id,
+            completion_type='full',
+        )
+    except CompletedStudent.DoesNotExist:
+        return Response({'error': 'Completed student not found.'}, status=404)
+
+    counselor = Employee.objects.filter(user=request.user).first()
+    if not counselor or str(counselor.designation or '').strip().lower() != 'counselor':
+        return Response({'error': 'Only the assigned branch counsellor can request this certificate.'}, status=403)
+    if str(counselor.branch or '').strip().lower() != str(completed_student.branch or '').strip().lower():
+        return Response({'error': 'This student is outside your branch.'}, status=403)
+    required_checks = ('payments_completed', 'sessions_completed', 'assessments_completed')
+    if any(request.data.get(key) is not True for key in required_checks):
+        return Response({'error': 'Confirm all payment, session, and assessment checks before sending the request.'}, status=400)
+
+    certificate_request, created = CertificateGenerationRequest.objects.get_or_create(
+        completed_student=completed_student,
+        defaults={
+            'counselor': counselor,
+            'requested_by': request.user,
+            'payments_completed': True,
+            'sessions_completed': True,
+            'assessments_completed': True,
+        },
+    )
+    if not created:
+        if certificate_request.processed_at:
+            certificate_request.processed_at = None
+            certificate_request.processed_by = None
+        certificate_request.counselor = counselor
+        certificate_request.requested_by = request.user
+        certificate_request.payments_completed = True
+        certificate_request.sessions_completed = True
+        certificate_request.assessments_completed = True
+        certificate_request.requested_at = timezone.now()
+        certificate_request.save()
+
+    for admin_user in User.objects.filter(Q(is_staff=True) | Q(is_superuser=True), is_active=True).distinct():
+        _queue_user_notification(
+            admin_user,
+            request.user,
+            'certificate_request',
+            'Certificate Request',
+            f'{completed_student.first_name} {completed_student.last_name or ""} is ready for certificate review.',
+            True,
+            False,
+        )
+
+    return Response({
+        'success': True,
+        'message': 'Certificate request sent to admin.',
+        'certificate_request': {
+            'id': certificate_request.id,
+            'requested_at': certificate_request.requested_at,
+            'processed_at': certificate_request.processed_at,
+            'counselor_name': counselor.first_name,
+        },
+    }, status=201)
 
 
 @api_view(['POST'])
@@ -15618,8 +15742,14 @@ def publish_completion_certificate(request, student_id):
     except CompletedStudent.DoesNotExist:
         return Response({'error': f'Student {student_id} not found'}, status=404)
 
+    certificate_request = CertificateGenerationRequest.objects.select_for_update().filter(
+        completed_student=completed_student,
+    ).first()
+    if not certificate_request:
+        return Response({'error': 'A counsellor must send a certificate request before it can be issued.'}, status=400)
+
     required_checks = ('payments_completed', 'sessions_completed', 'assessments_completed')
-    missing = [key for key in required_checks if request.data.get(key) is not True]
+    missing = [key for key in required_checks if getattr(certificate_request, key) is not True]
     if missing:
         return Response({'error': 'Confirm all payment, session, and assessment checks before generating the certificate.'}, status=400)
 
@@ -15627,9 +15757,15 @@ def publish_completion_certificate(request, student_id):
         return Response({'error': 'The assigned counselor must reply to all open incompletion reports before issuing the certificate.'}, status=400)
 
     newly_generated = not completed_student.certificate_generated_at
+    certificate_request.processed_at = timezone.now()
+    certificate_request.processed_by = request.user
+    certificate_request.save(update_fields=['processed_at', 'processed_by'])
     if newly_generated:
         completed_student.certificate_generated_at = timezone.now()
         completed_student.save(update_fields=['certificate_generated_at'])
+        certificate_request.processed_at = completed_student.certificate_generated_at
+        certificate_request.processed_by = request.user
+        certificate_request.save(update_fields=['processed_at', 'processed_by'])
         student_match = Q(student_id=completed_student.student_id) | Q(student_id=completed_student.original_student_id)
         if completed_student.original_student_id.isdigit():
             student_match |= Q(id=int(completed_student.original_student_id))
@@ -16064,6 +16200,23 @@ def admin_fee_list(request):
             status='pending',
         ).aggregate(total=Sum('amount'))['total'] or Decimal('0')
         display_balance = max(fee.balance - pending_amount, Decimal('0'))
+        approved_requests = list(fee.requests.filter(status='approved', installment_number__isnull=False).order_by('reviewed_at', 'id'))
+        approved = {row.installment_number: row.amount for row in approved_requests}
+        pending_request = fee.requests.filter(status='pending').exists()
+        next_installment = None
+        installments = []
+        if fee.payment_plan == 'full':
+            next_installment = 1 if fee.balance > 0 and not approved and not pending_request else None
+            installments = [{'number': 1, 'amount': float(fee.balance), 'due_date': fee.installment_1_due_date, 'status': 'available' if next_installment else 'locked'}]
+        elif fee.payment_plan == 'installments':
+            next_installment = next((n for n in (1, 2, 3) if n not in approved), None)
+            if pending_request or fee.balance <= 0:
+                next_installment = None
+            first_amount = fee.installment_1_amount or Decimal('0')
+            second_amount = (fee.installment_2_amount or Decimal('0')) + max(first_amount - approved.get(1, Decimal('0')), Decimal('0')) if 1 in approved else fee.installment_2_amount or Decimal('0')
+            amounts = (first_amount, second_amount, fee.balance if 2 in approved else Decimal('0'))
+            dates = (fee.installment_1_due_date, fee.installment_2_due_date, fee.installment_3_due_date)
+            installments = [{'number': n, 'amount': float(amounts[n - 1]), 'due_date': dates[n - 1], 'status': 'approved' if n in approved else 'pending' if pending_request and n == next((i for i in (1, 2, 3) if i not in approved), None) else 'available' if n == next_installment else 'locked'} for n in (1, 2, 3)]
         data.append({
             'id': fee.id,
             'student_name': f"{fee.student.first_name} {fee.student.last_name or ''}",
@@ -16077,6 +16230,10 @@ def admin_fee_list(request):
             'balance': float(display_balance),
             'actual_balance': float(fee.balance),
             'is_fully_paid': fee.is_fully_paid,
+            'payment_plan': fee.payment_plan,
+            'registration_amount': float(fee.registration_amount),
+            'installments': installments,
+            'next_installment': next_installment,
             'created_at': fee.created_at,
         })
     return Response({'results': data})
@@ -16568,11 +16725,38 @@ def create_fee_payment_request(request, fee_id):
         if existing:
             return Response({'error': 'A pending request already exists for this student'}, status=400)
 
+        installment_number = None
+        if fee.payment_plan != 'legacy':
+            approved = {row.installment_number: row.amount for row in fee.requests.filter(status='approved', installment_number__isnull=False)}
+            installment_number = next((n for n in (1, 2, 3) if n not in approved), None)
+            try:
+                requested_number = int(request.data.get('installment_number'))
+            except (TypeError, ValueError):
+                return Response({'error': 'Select an installment.'}, status=400)
+            if requested_number != installment_number:
+                return Response({'error': 'Wait for admin approval before the next installment.'}, status=400)
+            if fee.payment_plan == 'full' or requested_number == 3:
+                if amount != fee.balance:
+                    return Response({'error': 'Final payment must settle the full remaining balance.'}, status=400)
+            else:
+                expected = fee.installment_1_amount or Decimal('0') if requested_number == 1 else fee.installment_2_amount or Decimal('0')
+                if requested_number == 2 and 1 in approved:
+                    expected += max((fee.installment_1_amount or Decimal('0')) - approved[1], Decimal('0'))
+                if amount > expected:
+                    return Response({'error': 'Amount exceeds this installment.'}, status=400)
+            if requested_number == 3:
+                third_due = parse_date(str(request.data.get('installment_3_due_date') or ''))
+                if not third_due or third_due < timezone.localdate():
+                    return Response({'error': 'Choose a current or future installment 3 due date.'}, status=400)
+                fee.installment_3_due_date = third_due
+                fee.save(update_fields=['installment_3_due_date', 'updated_at'])
+
         with transaction.atomic():
             req = FeePaymentRequest.objects.create(
                 student=fee.student,
                 fee_payment=fee,
                 amount=amount,
+                installment_number=installment_number,
                 payment_mode=payment_mode,
                 notes=notes,
                 screenshot=screenshot,

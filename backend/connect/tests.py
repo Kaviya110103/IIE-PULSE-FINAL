@@ -3352,11 +3352,22 @@ class StudentCompletionReportTests(TestCase):
 
     @patch('connect.api_views.queue_student_push')
     def test_certificate_publish_notifies_owner_once(self, push):
+        from .models import Employee
         admin = User.objects.create_superuser(username='certificate-admin', password='pass123')
+        counselor_user = User.objects.create_user(username='certificate-counselor', password='pass123')
+        counselor = Employee.objects.create(
+            user=counselor_user, staff_id='CERT-COUNSELOR', email='certificate-counselor@example.com',
+            first_name='Certificate', last_name='Counselor', mobile_no='9000000011',
+            date_of_birth=date(1990, 1, 1), designation='counselor', branch='100ft',
+        )
         self.client.force_authenticate(user=admin)
         url = f'/api/completed-students/{self.completed.id}/certificate/publish/'
+        request_url = f'/api/completed-students/{self.completed.id}/certificate/request/'
         checks = {'payments_completed': True, 'sessions_completed': True, 'assessments_completed': True}
 
+        self.client.force_authenticate(user=counselor_user)
+        self.assertEqual(self.client.post(request_url, checks, format='json').status_code, 201)
+        self.client.force_authenticate(user=admin)
         first = self.client.post(url, checks, format='json')
         self.assertEqual(first.status_code, 200, first.data)
         self.assertEqual(set(push.call_args.args[0]), {self.student_user.id})

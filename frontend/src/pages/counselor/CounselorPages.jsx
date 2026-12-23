@@ -1780,9 +1780,10 @@ export function CounselorCompletedStudents() {
   const [students, setStudents] = useState([])
   const [filteredStudents, setFilteredStudents] = useState([])
   const [certificateStudent, setCertificateStudent] = useState(null)
+  const [certificateChecks, setCertificateChecks] = useState({ payments_completed: false, sessions_completed: false, assessments_completed: false })
+  const [sendingCertificateRequest, setSendingCertificateRequest] = useState(false)
+  const [certificateTab, setCertificateTab] = useState('completed')
   const [loading, setLoading] = useState(true)
-  const [currentPage, setCurrentPage] = useState(1)
-  const itemsPerPage = 10
 
   // Filter states
   const [filters, setFilters] = useState({
@@ -1849,6 +1850,12 @@ export function CounselorCompletedStudents() {
       // Get completed students filtered by counselor's branch
       const response = await api.get(`/completed-students/?branch=${counselorBranch}`)
       let data = response.data.results || response.data || []
+      let nextPage = response.data.next
+      while (nextPage) {
+        const page = await api.get(nextPage)
+        data = data.concat(page.data.results || [])
+        nextPage = page.data.next
+      }
 
       // Fetch attendance and test scores for each student (SAME AS ADMIN)
       const studentsWithData = await Promise.all(
@@ -1891,8 +1898,13 @@ export function CounselorCompletedStudents() {
     }
   }
 
-  const applyFilters = (data, currentFilters) => {
-    let filtered = [...data]
+  const applyFilters = (data, currentFilters, selectedTab = certificateTab) => {
+    let filtered = data.filter(student => {
+      if (selectedTab === 'issued') return Boolean(student.certificate_generated_at)
+      if (student.certificate_generated_at) return false
+      const pending = Boolean(student.certificate_request && !student.certificate_request.processed_at)
+      return selectedTab === 'pending' ? pending : !pending
+    })
 
     if (currentFilters.batch) {
       filtered = filtered.filter(s => s.batch_number === currentFilters.batch)
@@ -1918,7 +1930,6 @@ export function CounselorCompletedStudents() {
     }
 
     setFilteredStudents(filtered)
-    setCurrentPage(1)
   }
 
   const handleFilterChange = (key, value) => {
@@ -1959,39 +1970,35 @@ export function CounselorCompletedStudents() {
   }
 }
 
-  const openCertificate = async (studentId, studentName, download = false) => {
+  const sendCertificateRequest = async () => {
+    if (!certificateStudent || !Object.values(certificateChecks).every(Boolean) || sendingCertificateRequest) return
+    setSendingCertificateRequest(true)
     try {
-      toast.loading(`${download ? 'Preparing download' : 'Generating preview'} for ${studentName}...`, { id: 'certificate' })
-      const res = await api.get(`/completed-students/${studentId}/certificate/${download ? '?download=1' : ''}`, { responseType: 'blob' })
-      const file = new Blob([res.data], { type: 'application/pdf' })
-      const fileURL = window.URL.createObjectURL(file)
-      if (download) {
-        const link = document.createElement('a')
-        link.href = fileURL
-        link.download = `${studentName.replace(/\s+/g, '_')}_Course_Completion_Certificate.pdf`
-        document.body.appendChild(link)
-        link.click()
-        link.remove()
-      } else {
-        window.open(fileURL, '_blank', 'noopener,noreferrer')
-      }
-      setTimeout(() => window.URL.revokeObjectURL(fileURL), 60000)
-      toast.success(download ? 'Certificate download started!' : 'Certificate preview opened!', { id: 'certificate' })
+      const { data } = await api.post(`/completed-students/${certificateStudent.id}/certificate/request/`, certificateChecks)
+      const updatedStudents = students.map(student => student.id === certificateStudent.id
+        ? { ...student, certificate_request: data.certificate_request }
+        : student)
+      setStudents(updatedStudents)
+      setCertificateTab('pending')
+      applyFilters(updatedStudents, filters, 'pending')
+      setCertificateStudent(null)
+      setCertificateChecks({ payments_completed: false, sessions_completed: false, assessments_completed: false })
+      toast.success('Certificate request sent to admin.')
     } catch (err) {
-      console.error('Certificate generation error:', err)
-      toast.error('Failed to generate certificate.', { id: 'certificate' })
+      toast.error(err.response?.data?.error || 'Could not send the certificate request.')
+    } finally {
+      setSendingCertificateRequest(false)
     }
   }
 
-  const totalPages = Math.ceil(filteredStudents.length / itemsPerPage)
-  const paginatedStudents = filteredStudents.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage
-  )
-
-  const goToPage = (page) => {
-    if (page >= 1 && page <= totalPages) {
-      setCurrentPage(page)
+  const viewIssuedCertificate = async student => {
+    try {
+      const response = await api.get(`/completed-students/${student.id}/certificate/`, { responseType: 'blob' })
+      const url = window.URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }))
+      window.open(url, '_blank', 'noopener,noreferrer')
+      setTimeout(() => window.URL.revokeObjectURL(url), 60000)
+    } catch {
+      toast.error('Could not open the issued certificate.')
     }
   }
 
@@ -2038,103 +2045,66 @@ export function CounselorCompletedStudents() {
   }
 
   return (
-    <div className="counselor-root">
+    <div className="counselor-root completion-page">
       <Styles />
+      <style>{`
+.completion-page .completion-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-block:1px solid #7e899333;margin-bottom:22px}
+.completion-page .completion-metric{display:flex;align-items:center;gap:16px;padding:20px 16px}
+.completion-page .completion-metric>i{font-size:24px;color:#419682}
+.completion-page .completion-metric:nth-child(2)>i{color:#c28a37}
+.completion-page .completion-metric:nth-child(3)>i{color:#597ec3}
+.completion-page .completion-metric strong{display:block;font-size:26px;line-height:1.2}
+.completion-page .completion-metric span{display:block;font-size:12px;margin-top:5px;opacity:.75}
+.completion-page .completion-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:20px}
+.completion-page .completion-toolbar input{width:100%;min-width:0}
+.completion-page .completion-toolbar>input{flex:1}
+.completion-page .completion-search{display:flex;align-items:center;gap:10px;flex:1;min-width:220px}
+.completion-page [role="tablist"]{gap:12px!important}
+.completion-page .completion-toolbar select{min-width:150px;flex:0 1 180px}
+.completion-page .completion-notification{display:inline-block;width:8px;height:8px;border-radius:50%;background:#e26740;margin-left:6px;vertical-align:middle}
+.completion-page .counselor-card,.completion-page .admin-card{border-radius:8px;box-shadow:none}
+
+.completion-page div:has(>table){max-height:none;overflow:visible!important;scrollbar-gutter:auto}
+.completion-page .table-top-scrollbar{display:none!important}
+.completion-page table{width:100%;table-layout:fixed}
+.completion-page table th,.completion-page table td{min-width:0!important;width:auto!important;white-space:normal!important;overflow-wrap:anywhere}
+.completion-page table td>div{white-space:normal!important;min-width:0!important;flex-wrap:wrap}
+.completion-page table button{white-space:normal;max-width:100%}
+@media(max-width:1000px){.completion-page table thead{display:none}.completion-page table,.completion-page table tbody{display:block}.completion-page table tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:12px 0;border-bottom:1px solid #7e899344}.completion-page table td{display:block;border:0;text-align:left!important}.completion-page table td::before{content:attr(data-label);display:block;font-size:10px;opacity:.65;margin-bottom:4px}.completion-page table td:last-child{grid-column:1/-1}}
+
+.completion-page table td{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:700px){.completion-page .completion-metrics{grid-template-columns:1fr}.completion-page .completion-metric{padding:12px}.completion-page .completion-toolbar select{flex:1 1 140px}}
+`}</style>
 
       <PH
         title="🎓 Completed Students"
         sub={`Students who have successfully completed their courses - ${counselorBranch} Branch`}
       />
 
-      {/* Statistics Cards */}
-      <div className="counselor-stat-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
-        <div className="counselor-stat-card" style={{ background: `linear-gradient(135deg, ${T.sage}, ${T.sage}cc)`, color: 'white' }}>
-          <div className="counselor-stat-icon" style={{ background: 'rgba(255,255,255,0.2)', color: 'white' }}>
-            <i className="fas fa-graduation-cap" />
-          </div>
-          <div>
-            <div className="counselor-stat-value" style={{ color: 'white' }}>{stats.totalGraduates}</div>
-            <div className="counselor-stat-label" style={{ color: 'rgba(255,255,255,0.9)' }}>Total Graduates</div>
-          </div>
-        </div>
-        <div className="counselor-stat-card" style={{ background: `linear-gradient(135deg, ${T.amber}, ${T.amber}cc)`, color: 'white' }}>
-          <div className="counselor-stat-icon" style={{ background: 'rgba(255,255,255,0.2)', color: 'white' }}>
-            <i className="fas fa-layer-group" />
-          </div>
-          <div>
-            <div className="counselor-stat-value" style={{ color: 'white' }}>{stats.totalBatches}</div>
-            <div className="counselor-stat-label" style={{ color: 'rgba(255,255,255,0.9)' }}>Batches</div>
-          </div>
-        </div>
-        <div className="counselor-stat-card" style={{ background: `linear-gradient(135deg, ${T.teal}, ${T.teal}cc)`, color: 'white' }}>
-          <div className="counselor-stat-icon" style={{ background: 'rgba(255,255,255,0.2)', color: 'white' }}>
-            <i className="fas fa-calendar-check" />
-          </div>
-          <div>
-            <div className="counselor-stat-value" style={{ color: 'white' }}>{stats.totalSessions}</div>
-            <div className="counselor-stat-label" style={{ color: 'rgba(255,255,255,0.9)' }}>Total Sessions</div>
-          </div>
-        </div>
-      </div>
+      <div className="completion-metrics">{[
+        ['Completed Students', students.filter(s => !s.certificate_generated_at && !s.certificate_request).length, 'fa-graduation-cap'],
+        ['Pending Requests', students.filter(s => !s.certificate_generated_at && s.certificate_request && !s.certificate_request.processed_at).length, 'fa-clock'],
+        ['Certificates Issued', students.filter(s => s.certificate_generated_at).length, 'fa-certificate'],
+      ].map(([label, count, icon]) => <div className="completion-metric" key={label}><i className={`fas ${icon}`} /><div><strong>{count}</strong><span>{label}</span></div></div>)}</div>
 
-      {/* Filter Bar */}
-      <div className="counselor-card" style={{ marginBottom: 20 }}>
-        <div style={{ padding: '12px 16px', background: '#f8fafc', borderBottom: `1px solid ${T.border}`, display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-          <input
-            className="counselor-input"
-            style={{ padding: '6px 10px', fontSize: '12px', width: '200px' }}
-            placeholder="🔍 Search by name, ID, staff..."
-            value={filters.search}
-            onChange={(e) => handleFilterChange('search', e.target.value)}
-          />
-          <SearchableSelect
-            className="counselor-select"
-            style={{ padding: '6px 10px', fontSize: '12px', width: '130px' }}
-            value={filters.batch}
-            onChange={(e) => handleFilterChange('batch', e.target.value)}
-          >
-            <option value="">All Batches</option>
-            {batches.map(b => <option key={b} value={b}>{b}</option>)}
-          </SearchableSelect>
-          <SearchableSelect
-            className="counselor-select"
-            style={{ padding: '6px 10px', fontSize: '12px', width: '130px' }}
-            value={filters.course}
-            onChange={(e) => handleFilterChange('course', e.target.value)}
-          >
-            <option value="">All Courses</option>
-            {courses.map(c => <option key={c} value={c}>{c}</option>)}
-          </SearchableSelect>
-          <input
-            type="date"
-            className="counselor-input"
-            style={{ padding: '6px 10px', fontSize: '12px', width: '130px' }}
-            value={filters.dateFrom}
-            onChange={(e) => handleFilterChange('dateFrom', e.target.value)}
-          />
-          <span style={{ fontSize: '12px', color: T.slate }}>to</span>
-          <input
-            type="date"
-            className="counselor-input"
-            style={{ padding: '6px 10px', fontSize: '12px', width: '130px' }}
-            value={filters.dateTo}
-            onChange={(e) => handleFilterChange('dateTo', e.target.value)}
-          />
-          <button
-            className="counselor-btn counselor-btn-sm counselor-btn-ghost"
-            onClick={clearFilters}
-            style={{ padding: '6px 12px', fontSize: '12px' }}
-          >
-            <i className="fas fa-times" /> Clear
-          </button>
-        </div>
+      <div className="completion-toolbar"><i className="fas fa-search" aria-hidden="true" /><input className="counselor-input" aria-label="Search students" placeholder="Search name, student ID, course or trainer" value={filters.search} onChange={event => handleFilterChange('search', event.target.value)} /></div>
+      <div role="tablist" aria-label="Certificate status" style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 16 }}>
+        {[
+          ['completed', 'Completed Students', students.filter(student => !student.certificate_generated_at && !(student.certificate_request && !student.certificate_request.processed_at)).length],
+          ['pending', 'Pending Requests', students.filter(student => !student.certificate_generated_at && student.certificate_request && !student.certificate_request.processed_at).length],
+          ['issued', 'Issued Certificates', students.filter(student => student.certificate_generated_at).length],
+        ].map(([tab, label, count]) => <button key={tab} type="button" role="tab" aria-selected={certificateTab === tab}
+          className={`counselor-btn counselor-btn-sm ${certificateTab === tab ? 'counselor-btn-primary' : 'counselor-btn-ghost'}`}
+          onClick={() => { setCertificateTab(tab); applyFilters(students, filters, tab) }}>
+          {label} {tab === 'pending' && count > 0 && <span className="completion-notification" role="status" aria-label="Pending requests" />}
+        </button>)}
       </div>
 
       {/* Completed Students Table */}
       <div className="counselor-card">
         <div className="counselor-card-header" style={{ background: `linear-gradient(135deg, ${T.sage}, ${T.sage}cc)`, color: 'white' }}>
           <h5 style={{ color: 'white', margin: 0 }}>
-            <i className="fas fa-graduation-cap" style={{ marginRight: 8 }} /> Graduated Students
+            <i className="fas fa-graduation-cap" style={{ marginRight: 8 }} /> {certificateTab === 'issued' ? 'Issued Certificates' : certificateTab === 'pending' ? 'Pending Requests' : 'Graduated Students'}
           </h5>
           <Badge text={`${filteredStudents.length} Records`} variant="success" />
         </div>
@@ -2142,7 +2112,7 @@ export function CounselorCompletedStudents() {
         {filteredStudents.length === 0 ? (
           <div style={{ padding: 60, textAlign: 'center' }}>
             <i className="fas fa-graduation-cap" style={{ fontSize: 48, color: T.slate, marginBottom: 16, opacity: 0.3 }} />
-            <h4 style={{ color: T.slate }}>No completed students yet</h4>
+            <h4 style={{ color: T.slate }}>{certificateTab === 'issued' ? 'No issued certificates yet' : certificateTab === 'pending' ? 'No pending certificate requests' : 'No completed students awaiting certificates'}</h4>
             <p style={{ color: T.slateLight }}>Students who complete all sessions in your branch will appear here.</p>
           </div>
         ) : (
@@ -2162,28 +2132,28 @@ export function CounselorCompletedStudents() {
                   </tr>
                 </thead>
                 <tbody>
-                  {paginatedStudents.map((x, idx) => {
+                  {filteredStudents.map((x, idx) => {
                     const staffName = x.faculty_name || x.graduated_from_trainer_name || x.trainer_name || '—'
 
                     return (
                       <tr key={x.id} style={{ borderBottom: `1px solid ${T.border}` }}>
-                        <td style={{ padding: '10px 8px', fontSize: '11px', textAlign: 'center' }}><Badge text={x.student_id} variant="info" /></td>
-                        <td style={{ padding: '10px 8px' }}>
+                        <td data-label="Student ID" style={{ padding: '10px 8px', fontSize: '11px', textAlign: 'center' }}><Badge text={x.student_id} variant="info" /></td>
+                        <td data-label="Student" style={{ padding: '10px 8px' }}>
                           <div>
                             <div style={{ fontWeight: 600, fontSize: '12px' }}>{x.first_name} {x.last_name || ''}</div>
                             <div style={{ fontSize: '10px', color: T.slate, marginTop: 2 }}>{x.course_name || x.course || '—'}</div>
                           </div>
                         </td>
-                        <td style={{ padding: '10px 8px', fontSize: '11px' }}>{x.email || '—'}</td>
-                        <td style={{ padding: '10px 8px', fontSize: '11px', textAlign: 'center' }}>{x.mobile_no || '—'}</td>
-                        <td style={{ padding: '10px 8px', fontSize: '11px', textAlign: 'center' }}><Badge text={x.branch || '—'} variant="default" /></td>
-                        <td style={{ padding: '10px 8px', fontSize: '11px', textAlign: 'center' }}>
+                        <td data-label="Email" style={{ padding: '10px 8px', fontSize: '11px' }}>{x.email || '—'}</td>
+                        <td data-label="Mobile" style={{ padding: '10px 8px', fontSize: '11px', textAlign: 'center' }}>{x.mobile_no || '—'}</td>
+                        <td data-label="Branch" style={{ padding: '10px 8px', fontSize: '11px', textAlign: 'center' }}><Badge text={x.branch || '—'} variant="default" /></td>
+                        <td data-label="Trainer" style={{ padding: '10px 8px', fontSize: '11px', textAlign: 'center' }}>
                           <Badge text={staffName} variant="primary" />
                         </td>
-                        <td style={{ padding: '10px 8px', fontSize: '11px', textAlign: 'center' }}>
+                        <td data-label="Completed Date" style={{ padding: '10px 8px', fontSize: '11px', textAlign: 'center' }}>
                           <Badge text={new Date(x.completion_date).toLocaleDateString('en-IN')} variant="success" />
                         </td>
-                        <td style={{ padding: '10px 8px', textAlign: 'center' }}>
+                        <td data-label="Actions" style={{ padding: '10px 8px', textAlign: 'center' }}>
                           <div style={{ display: 'inline-flex', gap: 6, justifyContent: 'center', whiteSpace: 'nowrap' }}>
                           <button
                             className="counselor-btn counselor-btn-success counselor-btn-sm"
@@ -2193,14 +2163,22 @@ export function CounselorCompletedStudents() {
                           >
                             <i className="fas fa-eye" /> View Report
                           </button>
-                          <button
+                          {x.certificate_generated_at ? <button
                             className="counselor-btn counselor-btn-primary counselor-btn-sm"
-                            onClick={() => setCertificateStudent(x)}
-                            title="Generate Course Completion Certificate"
+                            onClick={() => viewIssuedCertificate(x)}
+                            title="View issued certificate"
+                            style={{ padding: '4px 8px', fontSize: '10px' }}
+                          ><i className="fas fa-eye" /> View Certificate</button> : certificateTab === 'pending' ? <span role="status" style={{ fontSize: 11, color: T.slate, alignSelf: 'center' }}>Awaiting Admin</span> : <button
+                            className="counselor-btn counselor-btn-primary counselor-btn-sm"
+                            onClick={() => {
+                              setCertificateChecks({ payments_completed: false, sessions_completed: false, assessments_completed: false })
+                              setCertificateStudent(x)
+                            }}
+                            title="Request certificate from admin"
                             style={{ padding: '4px 8px', fontSize: '10px' }}
                           >
-                            <i className="fas fa-certificate" /> Generate Certificate
-                          </button>
+                            <i className="fas fa-certificate" /> Request Certificate
+                          </button>}
                           </div>
                         </td>
                       </tr>
@@ -2210,58 +2188,16 @@ export function CounselorCompletedStudents() {
               </table>
             </div>
 
-            {/* Pagination */}
-            {totalPages > 1 && (
-              <div style={{ display: 'flex', justifyContent: 'center', padding: '12px', gap: '4px', flexWrap: 'wrap' }}>
-                <button className="counselor-btn counselor-btn-ghost counselor-btn-sm" onClick={() => goToPage(1)} disabled={currentPage === 1} style={{ padding: '4px 8px' }}>
-                  <i className="fas fa-angle-double-left" />
-                </button>
-                <button className="counselor-btn counselor-btn-ghost counselor-btn-sm" onClick={() => goToPage(currentPage - 1)} disabled={currentPage === 1} style={{ padding: '4px 8px' }}>
-                  <i className="fas fa-angle-left" />
-                </button>
-
-                {[...Array(Math.min(5, totalPages))].map((_, i) => {
-                  let pageNum
-                  if (totalPages <= 5) {
-                    pageNum = i + 1
-                  } else if (currentPage <= 3) {
-                    pageNum = i + 1
-                  } else if (currentPage >= totalPages - 2) {
-                    pageNum = totalPages - 4 + i
-                  } else {
-                    pageNum = currentPage - 2 + i
-                  }
-                  return (
-                    <button
-                      key={pageNum}
-                      className={`counselor-btn ${currentPage === pageNum ? 'counselor-btn-primary' : 'counselor-btn-ghost'} counselor-btn-sm`}
-                      onClick={() => goToPage(pageNum)}
-                      style={{ padding: '4px 8px', minWidth: '28px' }}
-                    >
-                      {pageNum}
-                    </button>
-                  )
-                })}
-
-                <button className="counselor-btn counselor-btn-ghost counselor-btn-sm" onClick={() => goToPage(currentPage + 1)} disabled={currentPage === totalPages} style={{ padding: '4px 8px' }}>
-                  <i className="fas fa-angle-right" />
-                </button>
-                <button className="counselor-btn counselor-btn-ghost counselor-btn-sm" onClick={() => goToPage(totalPages)} disabled={currentPage === totalPages} style={{ padding: '4px 8px' }}>
-                  <i className="fas fa-angle-double-right" />
-                </button>
-              </div>
-            )}
-
             <div style={{ padding: '8px 16px', borderTop: `1px solid ${T.border}`, fontSize: '11px', color: T.slate, textAlign: 'center' }}>
-              Showing {(currentPage - 1) * itemsPerPage + 1} to {Math.min(currentPage * itemsPerPage, filteredStudents.length)} of {filteredStudents.length} entries
+              Showing all {filteredStudents.length} entries
             </div>
           </>
         )}
       </div>
       <Modal
         open={!!certificateStudent}
-        onClose={() => setCertificateStudent(null)}
-        title="Generate Completion Certificate"
+        onClose={() => { if (!sendingCertificateRequest) setCertificateStudent(null) }}
+        title="Request Completion Certificate"
         size="sm"
       >
         {certificateStudent && (
@@ -2272,18 +2208,17 @@ export function CounselorCompletedStudents() {
             <p style={{ margin: '0 0 18px', color: T.slate, fontSize: 13 }}>
               {certificateStudent.course_name || certificateStudent.course || 'Course'}
             </p>
+            <div style={{ display: 'grid', gap: 11, marginBottom: 20 }}>
+              {[
+                ['payments_completed', 'Completed all the payments'],
+                ['sessions_completed', 'Completed all the sessions'],
+                ['assessments_completed', 'Completed all the assessments'],
+              ].map(([key, label]) => <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontWeight: 700, fontSize: 13 }}><input type="checkbox" checked={certificateChecks[key]} disabled={sendingCertificateRequest} onChange={event => setCertificateChecks(previous => ({ ...previous, [key]: event.target.checked }))} />{label}</label>)}
+            </div>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-              <button
-                className="counselor-btn counselor-btn-ghost"
-                onClick={() => openCertificate(certificateStudent.id, `${certificateStudent.first_name} ${certificateStudent.last_name || ''}`)}
-              >
-                <i className="fas fa-eye" /> Preview
-              </button>
-              <button
-                className="counselor-btn counselor-btn-primary"
-                onClick={() => openCertificate(certificateStudent.id, `${certificateStudent.first_name} ${certificateStudent.last_name || ''}`, true)}
-              >
-                <i className="fas fa-download" /> Download PDF
+              <button className="counselor-btn counselor-btn-ghost" onClick={() => setCertificateStudent(null)} disabled={sendingCertificateRequest}>Cancel</button>
+              <button className="counselor-btn counselor-btn-primary" onClick={sendCertificateRequest} disabled={sendingCertificateRequest || !Object.values(certificateChecks).every(Boolean)}>
+                <i className={`fas ${sendingCertificateRequest ? 'fa-spinner fa-spin' : 'fa-paper-plane'}`} /> {sendingCertificateRequest ? 'Sending...' : 'Send to Admin'}
               </button>
             </div>
           </div>
@@ -2305,7 +2240,7 @@ export function CounselorAssignedStudents() {
   const [feeModal, setFeeModal] = useState(null)
   const [feeData, setFeeData] = useState(null)
   const [feeByStudent, setFeeByStudent] = useState({})
-  const [payForm, setPayForm] = useState({ amount: '', payment_mode: 'cash', transaction_id: '' })
+  const [payForm, setPayForm] = useState({ amount: '', payment_mode: 'cash', transaction_id: '', installment_number: null, installment_3_due_date: '' })
   const [screenshot, setScreenshot] = useState(null)
   const [saving, setSaving] = useState(false)
   const [completingId, setCompletingId] = useState(null)
@@ -2400,7 +2335,7 @@ export function CounselorAssignedStudents() {
       if (!fee) return toast.error('No fee record found for this student')
       setFeeData(fee)
       setFeeModal(student)
-      setPayForm({ amount: '', payment_mode: 'cash', transaction_id: '' })
+      setPayForm({ amount: '', payment_mode: 'cash', transaction_id: '', installment_number: null, installment_3_due_date: '' })
       setScreenshot(null)
     } catch (err) {
       console.error('Error loading fee data:', err)
@@ -2437,6 +2372,8 @@ export function CounselorAssignedStudents() {
     const numericAmount = Number(normalizedAmount)
     if (!normalizedAmount || !Number.isFinite(numericAmount) || numericAmount <= 0) return toast.error('Enter valid amount')
     if (numericAmount > Number(feeData.balance || 0)) return toast.error(`Amount exceeds balance of ₹${feeData.balance}`)
+    if (feeData.payment_plan !== 'legacy' && payForm.installment_number !== feeData.next_installment) return toast.error('Select the available installment')
+    if (payForm.installment_number === 3 && !payForm.installment_3_due_date) return toast.error('Choose installment 3 due date')
     if (payForm.payment_mode !== 'cash' && !payForm.transaction_id.trim()) return toast.error('Transaction ID is required')
     if (payForm.payment_mode !== 'cash' && !screenshot) return toast.error('Payment screenshot is required')
 
@@ -2446,6 +2383,8 @@ export function CounselorAssignedStudents() {
       fd.append('amount', normalizedAmount)
       fd.append('payment_mode', payForm.payment_mode)
       fd.append('notes', payForm.transaction_id)
+      if (payForm.installment_number) fd.append('installment_number', String(payForm.installment_number))
+      if (payForm.installment_3_due_date) fd.append('installment_3_due_date', payForm.installment_3_due_date)
       if (screenshot) fd.append('screenshot', screenshot)
 
       // DEBUG - remove after testing
@@ -2468,7 +2407,7 @@ export function CounselorAssignedStudents() {
         pending_amount: Number(prev?.pending_amount || 0) + numericAmount,
         balance: Math.max(Number(prev?.balance || 0) - numericAmount, 0),
       }))
-      setPayForm({ amount: '', payment_mode: 'cash', transaction_id: '' })
+      setPayForm({ amount: '', payment_mode: 'cash', transaction_id: '', installment_number: null, installment_3_due_date: '' })
       setScreenshot(null)
       loadStudents() // Refresh the list
     } catch (err) {
@@ -2528,7 +2467,7 @@ export function CounselorAssignedStudents() {
                   <th>Branch</th>
                   <th>Trainer</th>
                   <th>Batch</th>
-                  <th>Actual Fee</th>
+                  <th>Balance Fee</th>
                   <th>Fee Payment</th>
                   <th>Completed</th>
                 </tr>
@@ -2579,7 +2518,7 @@ export function CounselorAssignedStudents() {
                                   whiteSpace: 'nowrap'
                                 }}
                               >
-                                {fmt(fee.total_fee)}
+                                {fmt(fee.balance)}
                               </div>
                             ))}
                           </div>
@@ -2714,6 +2653,18 @@ export function CounselorAssignedStudents() {
                     Payment request will be sent to admin for approval before recording.
                   </div>
 
+                  {feeData.payment_plan !== 'legacy' && <div style={{ display: 'grid', gap: 8, marginBottom: 14 }}>
+                    {(feeData.installments || []).map(inst => <label key={inst.number} style={{ display: 'flex', gap: 10, alignItems: 'center', opacity: inst.number === feeData.next_installment ? 1 : 0.55 }}>
+                      <input type="checkbox" checked={payForm.installment_number === inst.number} disabled={inst.number !== feeData.next_installment}
+                        onChange={e => setPayForm(p => ({ ...p, installment_number: e.target.checked ? inst.number : null, amount: e.target.checked ? String(inst.amount) : '' }))} />
+                      {feeData.payment_plan === 'full' ? 'Full payment' : `Installment ${inst.number}`} · ₹{Number(inst.amount).toLocaleString('en-IN')} · {inst.due_date || 'Due date not set'} · {inst.status}
+                    </label>)}
+                    {payForm.installment_number === 3 && <label>Installment 3 due date
+                      <input className="counselor-input" type="date" min={new Date().toLocaleDateString('en-CA')} value={payForm.installment_3_due_date}
+                        onChange={e => setPayForm(p => ({ ...p, installment_3_due_date: e.target.value }))} />
+                    </label>}
+                  </div>}
+
                   <div style={{ marginBottom: 14 }}>
                     <label style={{ display: 'block', marginBottom: 6, fontWeight: 600, fontSize: 13 }}>
                       Amount (₹) <span style={{ color: T.rose }}>*</span>
@@ -2798,7 +2749,7 @@ export function CounselorAssignedStudents() {
 
                   <div style={{ display: 'flex', gap: 10 }}>
                     <button className="counselor-btn counselor-btn-ghost" style={{ flex: 1 }} onClick={() => { setFeeModal(null); setScreenshot(null) }}>Cancel</button>
-                    <button className="counselor-btn counselor-btn-primary" style={{ flex: 1 }} onClick={handlePay} disabled={saving}>
+                    <button className="counselor-btn counselor-btn-primary" style={{ flex: 1 }} onClick={handlePay} disabled={saving || (feeData.payment_plan !== 'legacy' && !feeData.next_installment)}>
                       <i className={`fas ${saving ? 'fa-spinner fa-spin' : 'fa-paper-plane'}`} />
                       {saving ? 'Submitting...' : 'Submit to Admin'}
                     </button>
