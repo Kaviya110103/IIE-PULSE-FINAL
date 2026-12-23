@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 from django.contrib.auth.models import User
 from django.contrib.auth.hashers import check_password, make_password
-from django.core.cache import cache
+from django.core.cache import cache, caches
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
@@ -1083,6 +1083,18 @@ class AccountEmailWorkflowTests(TestCase):
         send_email_mock.assert_called_once()
         self.assertEqual(send_email_mock.call_args.kwargs['to_email'], 'reset.student@example.com')
 
+        # A separate worker cache instance must read the same reset request.
+        from django.core.cache.backends.db import DatabaseCache
+        independent_cache = DatabaseCache('password_reset_cache', {'TIMEOUT': 600})
+        key = 'password_reset_otp_reset.student@example.com'
+        self.assertEqual(independent_cache.get(key)['otp'], '123456')
+        cache.clear()
+        invalid = self.client.post('/api/auth/reset-password/', {
+            'email': 'reset.student@example.com', 'otp': '654321',
+            'new_password': 'New-Password-123',
+        }, format='json')
+        self.assertEqual(invalid.status_code, 400)
+
         reset_response = self.client.post('/api/auth/reset-password/', {
             'email': 'reset.student@example.com',
             'otp': '123456',
@@ -1091,7 +1103,13 @@ class AccountEmailWorkflowTests(TestCase):
         self.assertEqual(reset_response.status_code, 200)
         user.refresh_from_db()
         self.assertTrue(user.check_password('New-Password-123'))
-        self.assertIsNone(cache.get('password_reset_otp_reset.student@example.com'))
+        self.assertIsNone(caches['password_reset'].get(key))
+        self.assertIsNone(independent_cache.get(key))
+        replay = self.client.post('/api/auth/reset-password/', {
+            'email': 'reset.student@example.com', 'otp': '123456',
+            'new_password': 'Another-Password-123',
+        }, format='json')
+        self.assertEqual(replay.status_code, 400)
 
     @patch('connect.api_views.send_configured_email')
     @patch('connect.api_views.random.randint', return_value=123456)
@@ -1119,6 +1137,20 @@ class AccountEmailWorkflowTests(TestCase):
         self.assertEqual(reset_response.status_code, 200, reset_response.data)
         public_user.refresh_from_db()
         self.assertTrue(check_password('New-Public-Password-123', public_user.password))
+
+
+    def test_expired_shared_reset_state_is_rejected(self):
+        from .models import PasswordResetCacheEntry
+        caches['password_reset'].set('password_reset_otp_expired@example.com', {
+            'otp': '123456', 'account_type': 'student', 'account_id': 999999,
+        }, timeout=600)
+        PasswordResetCacheEntry.objects.update(expires=timezone.now() - timedelta(minutes=1))
+        response = self.client.post('/api/auth/reset-password/', {
+            'email': 'expired@example.com', 'otp': '123456',
+            'new_password': 'New-Password-123',
+        }, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('expired', response.data['error'])
 
 
 class CompletedStudentOwnershipTests(TestCase):
@@ -2565,51 +2597,87 @@ class ParallelCourseWorkflowTests(TransactionTestCase):
         self.assertEqual(first_staff.status_code, 200)
         self.assertEqual(second_staff.status_code, 200)
 
-    def test_completion_propagates_to_parallel_course_batches_and_counts_once_per_batch(self):
-        first_session = CourseSession.objects.create(
-            batch=self.batch_one, session_number=1, title='Shared lesson', topics='Basics',
-        )
-        second_session = CourseSession.objects.create(
-            batch=self.batch_two, session_number=1, title='Shared lesson', topics='Basics',
-        )
+    def test_completion_and_unmark_are_isolated_to_selected_batch(self):
+        for branch in ('100ft', 'hopes'):
+            with self.subTest(other_branch=branch):
+                self.batch_two.branch = branch
+                self.batch_two.save(update_fields=['branch'])
+                number = 1 if branch == '100ft' else 2
+                first = CourseSession.objects.create(batch=self.batch_one, session_number=number, title='Lesson')
+                other = CourseSession.objects.create(batch=self.batch_two, session_number=number, title='Lesson')
+                self.client.force_authenticate(user=self.trainer_one_user)
+                response = self.client.post(f'/api/sessions/{first.id}/staff-complete/')
+                self.assertEqual(response.status_code, 200, response.data)
+                first.refresh_from_db()
+                other.refresh_from_db()
+                self.assertTrue(first.staff_completed)
+                self.assertFalse(other.staff_completed)
+                self.assertFalse(DailySessionCompletion.objects.filter(session=other).exists())
+                self.assertFalse(Student_Session_Progress.objects.filter(session=other, staff_completed=True).exists())
+                self.assertEqual(response.data['shared_batch_ids'], [self.batch_one.id])
+
+                # Independently completed peer sessions and confirmations must survive an unmark.
+                self.client.force_authenticate(user=self.trainer_two_user)
+                self.assertEqual(self.client.post(f'/api/sessions/{other.id}/staff-complete/').status_code, 200)
+                confirmed_at = timezone.now()
+                Student_Session_Progress.objects.filter(student=self.student, session=other).update(
+                    completed=True, completed_date=confirmed_at,
+                    student_status='completed', student_confirmed_at=confirmed_at,
+                )
+                other.refresh_from_db()
+                original_date = other.completed_date
+                self.client.force_authenticate(user=self.trainer_one_user)
+                self.assertEqual(self.client.post(f'/api/sessions/{first.id}/staff-unmark/').status_code, 200)
+                first.refresh_from_db()
+                other.refresh_from_db()
+                self.assertFalse(first.staff_completed)
+                self.assertTrue(other.staff_completed)
+                self.assertEqual(other.completed_date, original_date)
+                progress = Student_Session_Progress.objects.get(student=self.student, session=other)
+                self.assertTrue(progress.completed)
+                self.assertEqual(progress.student_confirmed_at, confirmed_at)
+                self.assertEqual(self.client.post(f'/api/sessions/{other.id}/staff-unmark/').status_code, 403)
+
+    def test_first_installment_accepts_advance_and_full_balance(self):
+        from decimal import Decimal
+        from .models import FeePaymentRequest
+        self.trainer_one.designation = 'counselor'
+        self.trainer_one.save(update_fields=['designation'])
         self.client.force_authenticate(user=self.trainer_one_user)
+        for amount, remaining in [('800', '200'), ('1000', '0')]:
+            with self.subTest(amount=amount):
+                fee = FeePayment.objects.create(
+                    student=self.student, batch=self.batch_one, total_fee=1000,
+                    amount_paid=0, balance=1000, payment_plan='installments',
+                    installment_1_amount=500, installment_2_amount=500,
+                )
+                url = f'/api/fees/{fee.pk}/request/'
+                self.assertEqual(self.client.post(url, {'amount': '1001', 'payment_mode': 'cash', 'installment_number': 1}, format='json').status_code, 400)
+                response = self.client.post(url, {'amount': amount, 'payment_mode': 'cash', 'installment_number': 1}, format='json')
+                self.assertEqual(response.status_code, 200, response.data)
+                # Mimic the existing admin approval accounting.
+                FeePaymentRequest.objects.filter(fee_payment=fee).update(status='approved', reviewed_at=timezone.now())
+                fee.amount_paid = Decimal(amount)
+                fee.save()
+                result = self.client.get('/api/fees/').data['results']
+                row = next(item for item in result if item['id'] == fee.pk)
+                self.assertEqual(row['installments'][1]['amount'], float(remaining))
+                self.assertEqual(row['next_installment'], 2 if remaining != '0' else None)
 
-        response = self.client.post(f'/api/sessions/{first_session.id}/staff-complete/')
-
-        self.assertEqual(response.status_code, 200)
-        first_session.refresh_from_db()
-        second_session.refresh_from_db()
-        self.assertTrue(first_session.staff_completed)
-        self.assertTrue(second_session.staff_completed)
-        self.assertTrue(Student_Session_Progress.objects.get(student=self.student, session=first_session).staff_completed)
-        self.assertTrue(Student_Session_Progress.objects.get(student=self.student, session=second_session).staff_completed)
-
-        progress = BatchSessionProgress.objects.create(batch=self.batch_two, faculty=self.trainer_two)
-        progress.update_progress()
-        progress.refresh_from_db()
-        self.assertEqual(progress.total_sessions, 1)
-        self.assertEqual(progress.completed_sessions, 1)
-
-        Student_Session_Progress.objects.filter(student=self.student, session__in=[first_session, second_session]).update(
-            completed=True, completed_date=timezone.now(),
-            student_status='completed', student_confirmed_at=timezone.now(),
-        )
-        response = self.client.post(f'/api/sessions/{first_session.id}/staff-unmark/')
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(response.data['session']['staff_completed'])
-        second_session.refresh_from_db()
-        progress.refresh_from_db()
-        self.assertFalse(second_session.staff_completed)
-        self.assertEqual(progress.completed_sessions, 0)
-        for lesson in [first_session, second_session]:
-            student_progress = Student_Session_Progress.objects.get(student=self.student, session=lesson)
-            self.assertFalse(student_progress.completed)
-            self.assertEqual(student_progress.student_status, 'not_started')
-            self.assertIsNone(student_progress.student_confirmed_at)
-            self.assertIsNone(student_progress.completed_date)
-        self.assertEqual(self.client.post(f'/api/sessions/{first_session.id}/staff-complete/').status_code, 200)
-        first_session.refresh_from_db()
-        self.assertTrue(first_session.staff_completed)
+    def test_student_serializer_includes_saved_fee_plan(self):
+        from .serializers import StudentSerializer
+        enrollment = StudentCourseEnrollment.objects.get(student=self.student, course=self.course)
+        enrollment.registration_amount = 100
+        enrollment.actual_fee = 1000
+        enrollment.payment_plan = 'installments'
+        enrollment.installment_1_amount = 450
+        enrollment.installment_2_amount = 450
+        enrollment.installment_1_due_date = date(2027, 1, 1)
+        enrollment.save()
+        row = StudentSerializer(self.student).data['enrolled_courses'][0]
+        self.assertEqual(row['registration_amount'], 100)
+        self.assertEqual(row['payment_plan'], 'installments')
+        self.assertEqual(row['installment_1_due_date'], date(2027, 1, 1))
 
     def test_two_day_assessment_clocks(self):
         from connect.models import AssessmentClock
@@ -3352,11 +3420,22 @@ class StudentCompletionReportTests(TestCase):
 
     @patch('connect.api_views.queue_student_push')
     def test_certificate_publish_notifies_owner_once(self, push):
+        from .models import Employee
         admin = User.objects.create_superuser(username='certificate-admin', password='pass123')
+        counselor_user = User.objects.create_user(username='certificate-counselor', password='pass123')
+        counselor = Employee.objects.create(
+            user=counselor_user, staff_id='CERT-COUNSELOR', email='certificate-counselor@example.com',
+            first_name='Certificate', last_name='Counselor', mobile_no='9000000011',
+            date_of_birth=date(1990, 1, 1), designation='counselor', branch='100ft',
+        )
         self.client.force_authenticate(user=admin)
         url = f'/api/completed-students/{self.completed.id}/certificate/publish/'
+        request_url = f'/api/completed-students/{self.completed.id}/certificate/request/'
         checks = {'payments_completed': True, 'sessions_completed': True, 'assessments_completed': True}
 
+        self.client.force_authenticate(user=counselor_user)
+        self.assertEqual(self.client.post(request_url, checks, format='json').status_code, 201)
+        self.client.force_authenticate(user=admin)
         first = self.client.post(url, checks, format='json')
         self.assertEqual(first.status_code, 200, first.data)
         self.assertEqual(set(push.call_args.args[0]), {self.student_user.id})

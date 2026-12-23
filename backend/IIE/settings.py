@@ -253,5 +253,10 @@ CHALLENGE_AI_MAX_RETRIES = int(os.getenv('CHALLENGE_AI_MAX_RETRIES', '2'))
 CACHES = {
     'default': {
         'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-    }
+    },
+    'password_reset': {
+        'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+        'LOCATION': 'password_reset_cache',
+        'TIMEOUT': 600,
+    },
 }
