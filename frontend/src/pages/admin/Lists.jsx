@@ -763,27 +763,54 @@ export function StudentsList({ adminView = true }) {
   }
 
   return (
-    <div className="ls-root">
+    <div className={`ls-root ${isCounselor ? 'counselor-students-list' : ''}`}>
       <Styles />
+      <style>{`
+        .counselor-students-list .ls-card-header{align-items:flex-start;justify-content:flex-start;gap:16px}
+        .counselor-students-list .ls-card-header>h5{width:100%;margin:0}
+        .counselor-students-list .student-list-filters{width:100%;justify-content:flex-start;align-items:center}
+        .counselor-students-list .student-list-filters input{width:220px!important;max-width:100%}
+        .counselor-students-list .student-list-filters select{width:150px!important;max-width:100%}
+        .counselor-students-list .ls-card{border-radius:8px;box-shadow:none;min-width:0}
+        .counselor-students-list div:has(>.ls-table){max-height:none;overflow:visible!important;scrollbar-gutter:auto}
+        .counselor-students-list .table-top-scrollbar{display:none!important}
+        .counselor-students-list .ls-table{table-layout:fixed;width:100%}
+        .counselor-students-list .ls-table th{font-size:10px;letter-spacing:0;white-space:normal;padding:12px 8px}
+        .counselor-students-list .ls-table td{font-size:12px;padding:12px 8px;overflow-wrap:anywhere;vertical-align:middle}
+        .counselor-students-list .ls-table td>div{min-width:0!important;flex-wrap:wrap}
+        .counselor-students-list .ls-table .ls-btn{max-width:100%;white-space:normal;padding:6px 8px;font-size:11px;margin:2px 0}
+        .counselor-students-list .ls-table th:first-child{width:35px}
+        .counselor-students-list .ls-table th:nth-child(2){width:15%}
+        .counselor-students-list .ls-table th:last-child{width:90px}
+        .counselor-students-list .ls-table .ls-btn-icon{width:32px;height:32px;padding:0;justify-content:center;flex-shrink:0}
+        @media(max-width:1200px){
+          .counselor-students-list .ls-table thead{display:none}
+          .counselor-students-list .ls-table,.counselor-students-list .ls-table tbody{display:block}
+          .counselor-students-list .ls-table tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-bottom:1px solid ${T.border};padding:12px 8px}
+          .counselor-students-list .ls-table td{display:block;border:0}
+          .counselor-students-list .ls-table td::before{content:attr(data-label);display:block;font-size:10px;color:${T.slate};margin-bottom:5px}
+        }
+        @media(max-width:650px){.counselor-students-list .ls-table tr{grid-template-columns:repeat(2,minmax(0,1fr))}.counselor-students-list .student-list-filters input{width:100%!important}.counselor-students-list .student-list-filters select{flex:1 1 130px}}
+      `}</style>
       <PH title="👨‍🎓 Students" sub="Manage enrolled students" compactActions
         btn={canAdd && <button className="ls-btn ls-btn-primary" onClick={() => { setEditItem(null); setPublicUserPrefill(null); clearPublicUserIntent(); setShowForm(true) }}><i className="fas fa-user-plus" />Add Student</button>} />
 
       <div className="ls-card">
         <SH title="All Students" count={filtered.length} actions={
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <div className="student-list-filters" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <input className="ls-input" style={{ width: 200 }} placeholder="Search..." value={search} onChange={e => setSearch(e.target.value)} />
             <select className="ls-select" style={{ width: 150 }} value={branchFilter} onChange={e => updateBranchFilter(e.target.value)}>
               <option value="">All Branches</option>
               {branches.map(branch => <option key={branch} value={branch}>{branch}</option>)}
             </select>
-            <Sel searchLabel="Search batches" style={{ width: 150 }} value={batchFilter} onChange={e => setBatchFilter(e.target.value)}>
+            <select className="ls-select" aria-label="Filter by batch" style={{ width: 150 }} value={batchFilter} onChange={e => setBatchFilter(e.target.value)}>
               <option value="">All Batches</option>
               {batchOptions.map(batch => <option key={batch} value={batch}>{batch}</option>)}
-            </Sel>
-            <Sel searchLabel="Search courses" style={{ width: 160 }} value={courseFilter} onChange={e => setCourseFilter(e.target.value)}>
+            </select>
+            <select className="ls-select" aria-label="Filter by course" style={{ width: 160 }} value={courseFilter} onChange={e => setCourseFilter(e.target.value)}>
               <option value="">All Courses</option>
               {courseOptions.map(course => <option key={course} value={course}>{course}</option>)}
-            </Sel>
+            </select>
             <select className="ls-select" style={{ width: 170 }} value={trainerFilter} onChange={e => setTrainerFilter(e.target.value)}>
               <option value="">All Trainers</option>
               {trainerOptions.map(trainer => <option key={trainer} value={trainer}>{trainer}</option>)}
@@ -809,15 +836,14 @@ export function StudentsList({ adminView = true }) {
                   <th>#</th><th>Student</th><th>Mobile</th><th>Course</th><th>Student Mode</th>
                   <th>Branch</th><th>Assigned Staff</th><th>Batch</th>
                   {/* Show action columns only for counselor (not admin) */}
-                  {canEdit && <><th>Actions</th><th>Assign to Staff</th></>}
-                  {canComplete && <th>Completed</th>}
+                  {canEdit && <><th>Assign to Staff</th><th>Actions</th></>}
                 </tr>
               </thead>
               <tbody>
                 {filtered.map((s, i) => (
-                  <tr key={s.id}>
-                    <td style={{ color: T.slate, fontSize: 12 }}>{i + 1}</td>
-                    <td>
+<tr key={s.id}>
+                    <td data-label="Index" style={{ color: T.slate, fontSize: 12 }}>{i + 1}</td>
+                    <td data-label="Student">
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                         <Avatar name={s.first_name} />
                         <div>
@@ -826,18 +852,18 @@ export function StudentsList({ adminView = true }) {
                         </div>
                       </div>
                     </td>
-                    <td style={{ fontSize: 13 }}>{s.mobile_no}</td>
-                    <td style={{ fontSize: 13 }}>{(s.course_names || [s.course]).filter(Boolean).join(', ')}</td>
-                    <td><Badge text={s.student_mode === 'online' ? 'Online' : 'Classroom'} variant={s.student_mode === 'online' ? 'info' : 'teal'} /></td>
-                    <td style={{ fontSize: 13 }}>{s.branch}</td>
-                    <td>
+                    <td data-label="Mobile" style={{ fontSize: 13 }}>{s.mobile_no}</td>
+                    <td data-label="Course" style={{ fontSize: 13 }}>{(s.course_names || [s.course]).filter(Boolean).join(', ')}</td>
+                    <td data-label="Student Mode"><Badge text={s.student_mode === 'online' ? 'Online' : 'Classroom'} variant={s.student_mode === 'online' ? 'info' : 'teal'} /></td>
+                    <td data-label="Branch" style={{ fontSize: 13 }}>{s.branch}</td>
+                    <td data-label="Assigned Trainer">
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, minWidth: 115 }}>
                         {trainerNamesForStudent(s).length
                           ? trainerNamesForStudent(s).map(name => <Badge key={name} text={name} variant="teal" />)
                           : <Badge text="Not Assigned" variant="warning" />}
                       </div>
                     </td>
-                    <td>
+                    <td data-label="Batch">
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, minWidth: 115 }}>
                         {batchCodesForStudent(s).length
                           ? batchCodesForStudent(s).map(code => <Badge key={code} text={code} variant="info" />)
@@ -845,21 +871,9 @@ export function StudentsList({ adminView = true }) {
                       </div>
                     </td>
 
-                    {/* Actions column - only for counselor */}
                     {canEdit && (
                       <>
-                        <td>
-                          <button
-                            className="ls-btn ls-btn-ghost ls-btn-sm"
-                            onClick={() => { setEditItem(s); setPublicUserPrefill(null); setShowForm(true) }}
-                          >
-                            <i className="fas fa-edit" /> Edit
-                          </button>
-                          <button className="ls-btn ls-btn-danger ls-btn-sm" onClick={() => setDeleteId(s.id)}>
-                            <i className="fas fa-trash-alt" />
-                          </button>
-                        </td>
-                        <td>
+                        <td data-label="Assign to Staff">
                           <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                             {canAssign && (
                               <button className="ls-btn ls-btn-teal ls-btn-sm" onClick={() => setAssignModal(s)}>
@@ -876,26 +890,18 @@ export function StudentsList({ adminView = true }) {
                             )}
                           </div>
                         </td>
-                      </>
-                    )}
-                    {canComplete && (
-                      <td>
-                        <div style={{ display: 'grid', gap: 5, minWidth: 130 }}>
-                          {(s.enrolled_courses?.filter(course => course.batches?.length) || [{ course_name: s.course, batches: s.assigned_batch ? [s.assigned_batch] : [] }]).map(course => (
-                            <button
-                              key={course.course_id || course.course_name}
-                              className="ls-btn ls-btn-teal ls-btn-sm"
-                              disabled={completingId === s.id || !course.batches?.length}
-                              onClick={() => handleCompleteStudent(s, course)}
-                              title={`Complete ${course.course_name}`}
-                              style={completingId === s.id ? { opacity: 0.65, cursor: 'not-allowed' } : undefined}
-                            >
-                              <i className={`fas ${completingId === s.id ? 'fa-spinner fa-spin' : 'fa-check-circle'}`} />
-                              {completingId === s.id ? 'Moving...' : `Complete ${course.course_name}`}
+                        <td data-label="Actions">
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                            <button className="ls-btn ls-btn-ghost ls-btn-icon" title="Edit student" aria-label="Edit student"
+                              onClick={() => { setEditItem(s); setPublicUserPrefill(null); setShowForm(true) }}>
+                              <i className="fas fa-edit" aria-hidden="true" />
                             </button>
-                          ))}
-                        </div>
-                      </td>
+                            <button className="ls-btn ls-btn-danger ls-btn-icon" title="Delete student" aria-label="Delete student" onClick={() => setDeleteId(s.id)}>
+                              <i className="fas fa-trash-alt" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </td>
+                      </>
                     )}
                   </tr>
                 ))}
@@ -1269,6 +1275,17 @@ function StudentForm({ item, publicUser, courses, counselorBranch, onClose, onSa
                             placeholder="Enter discount amount"
                           />
                         </label>
+                        {isEdit && (() => {
+                          const saved = item.enrolled_courses?.find(course => String(course.course_id) === String(c.id))
+                          if (!saved) return null
+                          const balance = Math.max(0, Number(saved.actual_fee ?? actualFee) - Number(saved.registration_amount || 0))
+                          return <div style={{ display: 'grid', gap: 10, marginTop: 12 }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}><span>Registration amount</span><strong>₹{Number(saved.registration_amount || 0).toLocaleString('en-IN')}</strong></div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}><span>Balance</span><strong>₹{balance.toLocaleString('en-IN')}</strong></div>
+                            <strong>{saved.payment_plan === 'full' ? 'Full payment' : saved.payment_plan === 'installments' ? 'Installments' : 'Existing payment plan'}</strong>
+                            {(saved.payment_plan === 'full' ? [1] : [1, 2]).map(number => <div key={number} style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12 }}><span>{saved.payment_plan === 'full' ? 'Full payment' : `Installment ${number}`}</span><strong>{saved[`installment_${number}_amount`] == null ? '-' : `₹${Number(saved[`installment_${number}_amount`]).toLocaleString('en-IN')}`}</strong><span>{saved[`installment_${number}_due_date`] || 'No due date'}</span></div>)}
+                          </div>
+                        })()}
                         {!isEdit && (() => {
                           const plan = planFor(c.id)
                           const remainingCents = Math.max(0, Math.round((actualFee - feeValue(plan.registration_amount)) * 100))

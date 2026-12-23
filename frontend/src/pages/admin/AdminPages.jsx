@@ -3563,7 +3563,6 @@ export function CompletedStudents() {
   const [filteredStudents, setFilteredStudents] = useState([])
   const [certificateStudent, setCertificateStudent] = useState(null)
   const [publishingCertificate, setPublishingCertificate] = useState(false)
-  const [certificateSuccess, setCertificateSuccess] = useState(null)
   const [certificateTab, setCertificateTab] = useState(tabFromUrl)
   const [incompletionReports, setIncompletionReports] = useState([])
   const [reportsError, setReportsError] = useState(false)
@@ -3890,9 +3889,7 @@ export function CompletedStudents() {
         certificateRequests: updatedStudents.filter(row => row.certificate_request && !row.certificate_request.processed_at).length,
         certificatesIssued,
       }))
-      handleCertificateTabChange('issued')
-      applyFilters(updatedStudents, { branch: '', trainer: '', batch: '', course: '', dateFrom: '', dateTo: '', search: '' }, 'issued')
-      setCertificateSuccess(certificateStudent)
+      applyFilters(updatedStudents, filters, certificateTab)
       setCertificateStudent(null)
       setIncompletionReports(previous => previous.map(report => String(report.completed_student_id) === String(certificateStudent.id)
         ? { ...report, certificate_generated_at: generatedAt, status: 'resolved' } : report))
@@ -4208,9 +4205,6 @@ export function CompletedStudents() {
             <button className="admin-btn admin-btn-primary" disabled={sendingReport || !reportComment.trim()}><i className={`fas ${sendingReport ? 'fa-spinner fa-spin' : 'fa-paper-plane'}`} /> {sendingReport ? 'Sending...' : 'Send to Counsellor'}</button>
           </div>
         </form>
-      </AdminModal>
-      <AdminModal open={!!certificateSuccess} onClose={() => setCertificateSuccess(null)} title="Certificate Generated" size="sm">
-        {certificateSuccess && <div style={{ padding: 22, textAlign: 'center' }}><i className="fas fa-check-circle" style={{ color: T.sage, fontSize: 40, marginBottom: 12 }} /><h3 style={{ margin: '0 0 8px' }}>Certificate generated successfully</h3><p style={{ margin: 0, color: T.slate, fontSize: 13 }}>{certificateSuccess.first_name} {certificateSuccess.last_name || ''} can now view the certificate in the Student Portal.</p><button className="admin-btn admin-btn-primary" style={{ marginTop: 18 }} onClick={() => { setCertificateSuccess(null); handleCertificateTabChange('issued') }}>Done</button></div>}
       </AdminModal>
     </div>
   )

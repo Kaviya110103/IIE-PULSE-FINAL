@@ -404,6 +404,13 @@ class StudentSerializer(serializers.ModelSerializer):
                 'course_fee': enrollment.course_fee if enrollment.course_fee is not None else course.fee,
                 'eligible_discount': enrollment.eligible_discount,
                 'actual_fee': enrollment.actual_fee if enrollment.actual_fee is not None else course.fee,
+                'registration_amount': enrollment.registration_amount,
+                'payment_plan': enrollment.payment_plan,
+                'installment_1_amount': enrollment.installment_1_amount,
+                'installment_1_due_date': enrollment.installment_1_due_date,
+                'installment_2_amount': enrollment.installment_2_amount,
+                'installment_2_due_date': enrollment.installment_2_due_date,
+                'installment_3_due_date': enrollment.installment_3_due_date,
                 'batches': batches,
             })
         setattr(obj, cache_name, enrollments)
