@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import CertificatePreview from '../../components/CertificatePreview'
 import api from '../../api/client'
 import toast from 'react-hot-toast'
 import { CertificateIncompletionTable, loadCertificateIncompletion, latestCertificateReport, hasCertificateReply, isCertificateReportResolved } from '../../components/CertificateIncompletion'
@@ -3563,6 +3564,7 @@ export function CompletedStudents() {
   const [filteredStudents, setFilteredStudents] = useState([])
   const [certificateStudent, setCertificateStudent] = useState(null)
   const [publishingCertificate, setPublishingCertificate] = useState(false)
+  const [certificatePreview, setCertificatePreview] = useState(null)
   const [certificateTab, setCertificateTab] = useState(tabFromUrl)
   const [incompletionReports, setIncompletionReports] = useState([])
   const [reportsError, setReportsError] = useState(false)
@@ -3676,7 +3678,7 @@ export function CompletedStudents() {
           const originalStudentPk = /^\d+$/.test(String(student.original_student_id || ''))
             ? student.original_student_id
             : null
-          const hasStoredAttendance = student.attendance_percentage != null && Number(student.attendance_percentage) > 0
+          const hasStoredAttendance = student.attendance_percentage != null
           const attendance = hasStoredAttendance || !originalStudentPk
             ? {
                 attendance_percentage: Math.round(Number(student.attendance_percentage || 0)),
@@ -3841,19 +3843,8 @@ export function CompletedStudents() {
   }
 }
 
-  const openCertificate = async (studentId, studentName) => {
-    try {
-      toast.loading(`Opening certificate for ${studentName}...`, { id: 'certificate' })
-      const res = await api.get(`/completed-students/${studentId}/certificate/`, { responseType: 'blob' })
-      const file = new Blob([res.data], { type: 'application/pdf' })
-      const fileURL = window.URL.createObjectURL(file)
-      window.open(fileURL, '_blank', 'noopener,noreferrer')
-      setTimeout(() => window.URL.revokeObjectURL(fileURL), 60000)
-      toast.success('Certificate opened!', { id: 'certificate' })
-    } catch (err) {
-      console.error('Certificate open error:', err)
-      toast.error('Failed to open certificate.', { id: 'certificate' })
-    }
+  const openCertificate = (studentId, studentName) => {
+    setCertificatePreview({ id: studentId, name: studentName })
   }
 
   const openCertificateVerification = student => {
@@ -4169,6 +4160,7 @@ export function CompletedStudents() {
           </>
         )}
       </div>}
+      <CertificatePreview certificate={certificatePreview} onClose={() => setCertificatePreview(null)} />
       <AdminModal
         open={!!certificateStudent}
         onClose={() => { if (!publishingCertificate) setCertificateStudent(null) }}

@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
+import CertificatePreview from '../../components/CertificatePreview'
 import api from '../../api/client'
 import toast from 'react-hot-toast'
 import SearchableSelect from '../../components/common/SearchableSelect'
@@ -1782,6 +1783,7 @@ export function CounselorCompletedStudents() {
   const [certificateStudent, setCertificateStudent] = useState(null)
   const [certificateChecks, setCertificateChecks] = useState({ payments_completed: false, sessions_completed: false, assessments_completed: false })
   const [sendingCertificateRequest, setSendingCertificateRequest] = useState(false)
+  const [certificatePreview, setCertificatePreview] = useState(null)
   const [certificateTab, setCertificateTab] = useState('completed')
   const [loading, setLoading] = useState(true)
 
@@ -1991,15 +1993,8 @@ export function CounselorCompletedStudents() {
     }
   }
 
-  const viewIssuedCertificate = async student => {
-    try {
-      const response = await api.get(`/completed-students/${student.id}/certificate/`, { responseType: 'blob' })
-      const url = window.URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }))
-      window.open(url, '_blank', 'noopener,noreferrer')
-      setTimeout(() => window.URL.revokeObjectURL(url), 60000)
-    } catch {
-      toast.error('Could not open the issued certificate.')
-    }
+  const viewIssuedCertificate = student => {
+    setCertificatePreview({ id: student.id, name: `${student.first_name} ${student.last_name || ''}`.trim() })
   }
 
   const calculateDuration = (startDate, endDate) => {
@@ -2194,6 +2189,7 @@ export function CounselorCompletedStudents() {
           </>
         )}
       </div>
+      <CertificatePreview certificate={certificatePreview} onClose={() => setCertificatePreview(null)} />
       <Modal
         open={!!certificateStudent}
         onClose={() => { if (!sendingCertificateRequest) setCertificateStudent(null) }}
