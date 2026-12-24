@@ -18,6 +18,7 @@ class PasswordResetCacheEntry(models.Model):
 
 
 class Courses(models.Model):
+    title = models.CharField(max_length=150, blank=True, default='')
     course_name = models.CharField(max_length=255, unique=True)
     course_type = models.CharField(max_length=100, blank=True, null=True)
     duration = models.CharField(max_length=50, blank=True, null=True)
@@ -1778,6 +1779,7 @@ class CompletedStudent(models.Model):
     certificate_generated_at = models.DateTimeField(null=True, blank=True)
     certificate_course_duration = models.CharField(max_length=100, blank=True, default='')
     certificate_total_hours = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    certificate_course_label = models.CharField(max_length=500, null=True, blank=True)
     
     # Metadata
     created_at = models.DateTimeField(auto_now_add=True)

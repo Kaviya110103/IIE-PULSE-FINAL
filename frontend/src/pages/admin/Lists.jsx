@@ -2392,16 +2392,77 @@ function AssignModal({ student, counselorBranch, onClose, onSaved }) {
 // ══════════════════════════════════════════════════════════════════════════════
 // COURSES LIST
 // ══════════════════════════════════════════════════════════════════════════════
+function CourseTitleCell({ course, onSaved }) {
+  const [draft, setDraft] = useState(course.title || '')
+  const [saving, setSaving] = useState(false)
+  const busy = useRef(false)
+  useEffect(() => { setDraft(course.title || '') }, [course.title])
+
+  const save = async () => {
+    if (busy.current) return
+    const title = draft.trim()
+    if (title === (course.title || '')) return
+    busy.current = true
+    setSaving(true)
+    try {
+      const { data } = await api.patch(`/courses/${course.id}/`, { title })
+      setDraft(data.title || '')
+      onSaved(data)
+      toast.success('Title saved')
+    } catch (err) {
+      toast.error(err.response?.data?.title?.[0] || err.response?.data?.detail || 'Could not save title. Press Enter to retry.')
+    } finally {
+      busy.current = false
+      setSaving(false)
+    }
+  }
+
+  return <div style={{ position: 'relative', width: 210, maxWidth: '100%' }}>
+    <input className="ls-input" aria-label={`Title for ${course.course_name}`} title="Press Enter to save; Escape to cancel"
+      maxLength={150} value={draft} placeholder="Enter title" disabled={saving}
+      style={{ width: '100%', minWidth: 0, paddingRight: 30 }}
+      onChange={event => setDraft(event.target.value)}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing) return
+        if (event.key === 'Enter') { event.preventDefault(); save() }
+        if (event.key === 'Escape') { event.preventDefault(); setDraft(course.title || '') }
+      }} />
+    {saving && <i className="fas fa-spinner fa-spin" role="status" aria-label="Saving title" style={{ position: 'absolute', right: 10, top: 13, color: T.slate }} />}
+  </div>
+}
+
 export function CoursesList() {
   const [data, setData] = useState([])
+  const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
   const [editItem, setEditItem] = useState(null)
   const [deleteId, setDeleteId] = useState(null)
   const typeVar = { software: 'info', cloud: 'teal', hardware: 'warning' }
 
-  const load = () => { setLoading(true); api.get('/courses/').then(r => setData(r.data.results || r.data)).finally(() => setLoading(false)) }
+  const load = async () => {
+    setLoading(true)
+    try {
+      let next = '/courses/'
+      const rows = []
+      while (next) {
+        const { data: response } = await api.get(next)
+        rows.push(...(Array.isArray(response) ? response : response.results || []))
+        next = Array.isArray(response) ? null : response.next
+      }
+      setData(rows)
+    } catch {
+      toast.error('Could not load courses')
+    } finally {
+      setLoading(false)
+    }
+  }
   useEffect(() => { load() }, [])
+  const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const filteredCourses = data.filter(course => {
+    const text = [course.title, course.course_name, course.course_type, course.duration].filter(Boolean).join(' ').toLowerCase()
+    return terms.every(term => text.includes(term))
+  })
 
   return (
     <div className="ls-root">
@@ -2410,13 +2471,19 @@ export function CoursesList() {
         btn={<button className="ls-btn ls-btn-primary" onClick={() => { setEditItem(null); setShowForm(true) }}><i className="fas fa-plus" />Add Course</button>} />
 
       <div className="ls-card">
-        <SH title="All Courses" count={data.length} />
-        {loading ? <Spin /> : data.length === 0 ? <Empty msg="No courses found." /> : (
+        <SH title="All Courses" count={filteredCourses.length} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 22px', borderBottom: `1px solid ${T.border}` }}>
+          <i className="fas fa-search" aria-hidden="true" style={{ color: T.slate }} />
+          <input className="ls-input" type="search" aria-label="Search courses" placeholder="Search title, course, type or duration" value={search} onChange={event => setSearch(event.target.value)} style={{ width: 320, maxWidth: '100%', minWidth: 0 }} />
+          {search && <button type="button" className="ls-btn ls-btn-ghost ls-btn-icon" onClick={() => setSearch('')} title="Clear search" aria-label="Clear course search"><i className="fas fa-times" /></button>}
+        </div>
+        {loading ? <Spin /> : filteredCourses.length === 0 ? <Empty msg={search.trim() ? 'No courses match your search.' : 'No courses found.'} /> : (
           <div style={{ overflowX: 'auto' }}>
             <table className="ls-table">
               <thead>
                 <tr>
                   <th>#</th>
+                  <th>Title</th>
                   <th>Course</th>
                   <th>Type</th>
                   <th>Duration</th>
@@ -2427,10 +2494,13 @@ export function CoursesList() {
                 </tr>
               </thead>
               <tbody>
-                {data.map((c, i) => (
+                {filteredCourses.map((c, i) => (
                   <tr key={c.id}>
                     <td style={{ color: T.slate, fontSize: 12 }}>{i + 1}</td>
-                    <td style={{ fontWeight: 600 }}>{c.course_name}</td>
+                    <td style={{ width: 230, maxWidth: 230 }}><CourseTitleCell course={c} onSaved={updated => setData(previous => previous.map(course => course.id === updated.id ? updated : course))} /></td>
+                    <td style={{ fontWeight: 600, width: 220, maxWidth: 220 }}>
+                      <span title={c.course_name} style={{ display: 'block', width: 220, maxWidth: '100%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.course_name}</span>
+                    </td>
                     <td><Badge text={c.course_type} variant={typeVar[c.course_type] || 'default'} /></td>
                     <td style={{ fontSize: 13, color: T.slate }}>{c.duration || 'Duration missing'}</td>
                     <td style={{ fontSize: 13, fontWeight: 600, color: T.sage }}>
@@ -2469,6 +2539,7 @@ export function CoursesList() {
 
 function CourseForm({ item, onClose, onSaved }) {
   const [form, setForm] = useState({
+    title: item?.title || '',
     course_name: item?.course_name || '',
     course_type: item?.course_type || '',
     duration: item?.duration || '',
@@ -2501,6 +2572,7 @@ function CourseForm({ item, onClose, onSaved }) {
     try {
       const fd = new FormData()
       fd.append('course_name', form.course_name)
+      fd.append('title', form.title.trim())
       if (form.course_type) fd.append('course_type', form.course_type)
       fd.append('duration', form.duration)
       if (form.fee) fd.append('fee', form.fee)
@@ -2510,13 +2582,16 @@ function CourseForm({ item, onClose, onSaved }) {
       onSaved()
     } catch (err) {
       const d = err.response?.data || {}
-      toast.error(d.duration?.[0] || d.course_name?.[0] || d.detail || 'Save failed')
+      toast.error(d.title?.[0] || d.duration?.[0] || d.course_name?.[0] || d.detail || 'Save failed')
     } finally { setSaving(false) }
   }
 
   return (
     <Modal open onClose={onClose} title={item ? 'Edit Course' : 'Add Course'} size="sm">
       <form onSubmit={save}>
+        <FG label="Title">
+          <Inp value={form.title} maxLength={150} onChange={e => setForm(p => ({ ...p, title: e.target.value }))} placeholder="e.g. Hardware & Networking" />
+        </FG>
         <FG label="Course Name" required>
           <Inp value={form.course_name} onChange={e => setForm(p => ({ ...p, course_name: e.target.value }))} placeholder="e.g. Python Programming" required />
         </FG>

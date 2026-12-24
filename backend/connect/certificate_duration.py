@@ -4,6 +4,21 @@ from decimal import Decimal, ROUND_HALF_UP
 from .models import Courses
 
 
+def certificate_course_label(completed, batch=None):
+    name = str(completed.course_name or completed.course or '').strip()
+    if batch and batch.course_name_id:
+        course = batch.course_name
+        name = name or course.course_name
+    else:
+        matches = list(Courses.objects.filter(course_name__iexact=name)[:2]) if name else []
+        course = matches[0] if len(matches) == 1 else None
+    # Titles remain editable for issued certificates; retain the snapshot if the course is unavailable.
+    if course is None and completed.certificate_course_label:
+        return completed.certificate_course_label
+    title = str(course.title or '').strip() if course else ''
+    return f'{title} ({name})' if title else name or 'Course'
+
+
 def duration_to_hours(duration):
     """Use 8 hours/week and 4 weeks/month, independent of batch timing."""
     match = re.fullmatch(r'\s*(\d+(?:\.\d+)?)\s*(months?|weeks?|days?)\s*', str(duration or ''), re.I)
