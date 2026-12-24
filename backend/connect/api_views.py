@@ -15403,7 +15403,8 @@ def _completion_certificate_response(request, completed_student):
         return Response({'error': str(exc)}, status=409)
     hours_text = format(total_hours.normalize(), 'f')
     student_name = _name_with_initial(completed_student.first_name, completed_student.last_name)
-    course_name = (completed_student.course_name or completed_student.course or (batch.course_name.course_name if batch and batch.course_name else 'Course')).strip()
+    from .certificate_duration import certificate_course_label
+    course_name = certificate_course_label(completed_student, batch)
     mentor_name = (completed_student.faculty_name or '').strip()
     if not mentor_name and batch and batch.faculty:
         mentor_name = f'{batch.faculty.first_name} {batch.faculty.last_name or ""}'.strip()
@@ -15734,6 +15735,10 @@ def publish_completion_certificate(request, student_id):
         completed_student.certificate_course_duration = duration
         completed_student.certificate_total_hours = total_hours
         completed_student.save(update_fields=['certificate_course_duration', 'certificate_total_hours'])
+    if completed_student.certificate_course_label is None:
+        from .certificate_duration import certificate_course_label
+        completed_student.certificate_course_label = certificate_course_label(completed_student, _completed_report_batch(completed_student))
+        completed_student.save(update_fields=['certificate_course_label'])
     certificate_request.processed_at = timezone.now()
     certificate_request.processed_by = request.user
     certificate_request.save(update_fields=['processed_at', 'processed_by'])
