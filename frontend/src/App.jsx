@@ -11,6 +11,7 @@ import logo from './assets/IIE.png'
 import UserNotifications from './pages/common/UserNotifications'
 import CounselorIncompletion from './components/CertificateIncompletion'
 import './styles/global.css'
+import HoldBatches from './pages/admin/HoldBatches'
 
 function AdminQuizManagement() {
   const navigate = useNavigate()
@@ -52,7 +53,7 @@ import {
 
 // ── Employee ───────────────────────────────────────────────────────────────
 import {
-  EmployeeDashboard, ViewBatches, StaffBatchDetails, MarkAttendance, AttendanceHistoryPage,
+  EmployeeDashboard, ViewBatches, StaffBatchDetails, StaffBatchWorkspace, MarkAttendance, AttendanceHistoryPage,
   StudyMaterials, MaterialLibrary, StaffLeaveApply, CounselorLeaveApply, StaffSupportRequest,
   CounselorSupportRequest, StudentLeaveRequests, StaffCompletedStudents,
   StaffAnnouncements, TrainerAnnouncements, BranchAnnouncements, StaffDoubts as EmployeeDoubts, ViewStudents,
@@ -241,6 +242,7 @@ function AppRoutes() {
         <Route path="students" element={<StudentsList adminView />} />
         <Route path="assigned" element={<AdminAssignedStudents />} />
         <Route path="batches" element={<BatchesList />} />
+        <Route path="hold-batches" element={<HoldBatches />} />
         <Route path="announcements" element={<AdminAnnouncements />} />
         <Route path="gallery" element={<AdminGallery />} />
         <Route path="awards" element={<AdminAwards />} />
@@ -292,6 +294,8 @@ function AppRoutes() {
         <Route path="attendance-history" element={<AttendanceHistoryPage />} />
         <Route path="batches" element={<ViewBatches />} />
         <Route path="batches/:batchId/details" element={<StaffBatchDetails />} />
+        <Route path="batches/:batchId/sessions" element={<StaffBatchWorkspace view="sessions" />} />
+        <Route path="batches/:batchId/students" element={<StaffBatchWorkspace view="students" />} />
         <Route path="doubts" element={<EmployeeDoubts />} />
         <Route path="announcements" element={<StaffAnnouncements />} />
         <Route path="trainer-announcements" element={<TrainerAnnouncements />} />

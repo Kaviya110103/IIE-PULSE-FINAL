@@ -22,6 +22,7 @@ class Courses(models.Model):
     course_name = models.CharField(max_length=255, unique=True)
     course_type = models.CharField(max_length=100, blank=True, null=True)
     duration = models.CharField(max_length=50, blank=True, null=True)
+    total_hours = models.PositiveIntegerField(null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(99999999)])
     fee = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     course_logsheet = models.FileField (
             upload_to = 'course_logsheets/' ,
@@ -307,6 +308,27 @@ class StudentBatchEnrollment ( models.Model ) :
         return f"{self.student.student_id} - {self.batch.batch_number}"
 
 
+class StudentBatchPause(models.Model):
+    student = models.ForeignKey(Students, on_delete=models.CASCADE, related_name='batch_pauses')
+    batch = models.ForeignKey(Batches, on_delete=models.CASCADE, related_name='student_pauses')
+    kind = models.CharField(max_length=16, choices=[('hold', 'Hold'), ('long_leave', 'Long Leave')])
+    reason = models.TextField(blank=True, default='')
+    start_date = models.DateField()
+    duration_days = models.PositiveIntegerField(null=True, blank=True)
+    end_date = models.DateField(null=True, blank=True)
+    trainer = models.ForeignKey('Employee', on_delete=models.SET_NULL, null=True, related_name='student_pauses')
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='created_student_pauses')
+    created_at = models.DateTimeField(auto_now_add=True)
+    reactivated_at = models.DateTimeField(null=True, blank=True)
+    reactivated_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='reactivated_student_pauses')
+    # MySQL permits multiple NULLs, preserving history while enforcing one open episode per pair.
+    active_key = models.CharField(max_length=80, unique=True, null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        indexes = [models.Index(fields=['kind', 'reactivated_at'], name='student_pause_kind_active')]
+
+
 class StudentCourseEnrollment ( models.Model ) :
     student = models.ForeignKey (
             Students ,
@@ -336,6 +358,8 @@ class StudentCourseEnrollment ( models.Model ) :
     installment_2_amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     installment_2_due_date = models.DateField(null=True, blank=True)
     installment_3_due_date = models.DateField(null=True, blank=True)
+    installment_3_amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    installment_4_due_date = models.DateField(null=True, blank=True)
     enrolled_at = models.DateTimeField ( auto_now_add = True )
     updated_at = models.DateTimeField ( auto_now = True )
 
@@ -2006,6 +2030,8 @@ class FeePayment(models.Model):
     installment_2_amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     installment_2_due_date = models.DateField(null=True, blank=True)
     installment_3_due_date = models.DateField(null=True, blank=True)
+    installment_3_amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    installment_4_due_date = models.DateField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -2028,6 +2054,9 @@ class FeeTransaction(models.Model):
     paid_at = models.DateTimeField(auto_now_add=True)
     collected_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True)
     bill_generated = models.BooleanField(default=False)
+    payment_request = models.ForeignKey('FeePaymentRequest', on_delete=models.SET_NULL, null=True, blank=True, related_name='recorded_transactions')
+    voided_at = models.DateTimeField(null=True, blank=True)
+    voided_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='voided_fee_transactions')
 
     def __str__(self):
         return f"₹{self.amount} - {self.fee_payment.student.first_name}"
@@ -2054,6 +2083,22 @@ class FeePaymentRequest(models.Model):
     def __str__(self):
         return f"{self.student.first_name} - ₹{self.amount} ({self.status})"
     
+
+class FeePaymentReviewEvent(models.Model):
+    payment_request = models.ForeignKey(FeePaymentRequest, on_delete=models.CASCADE, related_name='review_events')
+    actor = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='fee_review_events')
+    action = models.CharField(max_length=24)
+    from_status = models.CharField(max_length=20)
+    to_status = models.CharField(max_length=20)
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    transaction = models.ForeignKey(FeeTransaction, on_delete=models.SET_NULL, null=True, blank=True, related_name='review_events')
+    previous_reviewed_at = models.DateTimeField(null=True, blank=True)
+    previous_reviewed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'id']
+
 
 class CounselorAnnouncement(models.Model):
     ANNOUNCEMENT_TYPES = [

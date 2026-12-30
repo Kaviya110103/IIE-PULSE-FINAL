@@ -1,6 +1,7 @@
 
 import { Fragment, useState, useEffect, useCallback } from 'react'
 import api from '../../api/client'
+import StudentPauseActions from '../../components/StudentPauseActions'
 import toast from 'react-hot-toast'
 import { useNavigate, useLocation, useParams, Link } from 'react-router-dom' // ← ADD THIS
 
@@ -742,12 +743,12 @@ export function EmployeeDashboard() {
 // ══════════════════════════════════════════════════════════════════════════════
 export function ViewBatches() {
   const location = useLocation()
+  const navigate = useNavigate()
   const [batches, setBatches] = useState([])
   const [previousBatches, setPreviousBatches] = useState([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
-  const [sessionsModal, setSessionsModal] = useState(null)
-  const [studentsModal, setStudentsModal] = useState(null)
+  const [attendanceModal, setAttendanceModal] = useState(null)
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -772,8 +773,8 @@ export function ViewBatches() {
     const allBatches = [...batches, ...previousBatches.map(batch => ({ ...batch, accessStatus: 'previous' }))]
     if (!sessionBatchId || allBatches.length === 0) return
     const matchedBatch = allBatches.find(batch => String(batch.id) === String(sessionBatchId))
-    if (matchedBatch) setSessionsModal(matchedBatch)
-  }, [batches, previousBatches, location.search])
+    if (matchedBatch) navigate(`/employee/batches/${matchedBatch.id}/sessions`, { replace: true })
+  }, [batches, previousBatches, location.search, navigate])
 
   useEffect(() => {
     const focusBatchId = new URLSearchParams(location.search).get('focus_batch') || window.sessionStorage.getItem(employeeBatchFocusStorageKey)
@@ -824,8 +825,9 @@ export function ViewBatches() {
               key={batch.id}
               batch={batch}
               accessStatus="active"
-              onViewSessions={() => setSessionsModal(batch)}
-              onViewStudents={() => setStudentsModal(batch)}
+              onViewSessions={() => navigate(`/employee/batches/${batch.id}/sessions`)}
+              onViewStudents={() => navigate(`/employee/batches/${batch.id}/students`)}
+              onViewAttendance={() => setAttendanceModal(batch)}
             />
           ))}
         </div>
@@ -843,18 +845,69 @@ export function ViewBatches() {
                 key={`previous-${batch.id}`}
                 batch={{ ...batch, accessStatus: 'previous' }}
                 accessStatus="previous"
-                onViewSessions={() => setSessionsModal({ ...batch, accessStatus: 'previous' })}
-                onViewStudents={() => setStudentsModal({ ...batch, accessStatus: 'previous' })}
+                onViewSessions={() => navigate(`/employee/batches/${batch.id}/sessions`)}
+                onViewStudents={() => navigate(`/employee/batches/${batch.id}/students`)}
+                onViewAttendance={() => setAttendanceModal(batch)}
               />
             ))}
           </div>
         </div>
       )}
 
-      {sessionsModal && <SessionsModal batch={sessionsModal} onClose={() => setSessionsModal(null)} />}
-      {studentsModal && <StudentsModal batch={studentsModal} onClose={() => setStudentsModal(null)} />}
+      {attendanceModal && <AttendanceModal batch={attendanceModal} onClose={() => setAttendanceModal(null)} />}
     </div>
   )
+}
+
+function BatchWorkspaceNavigation({ batchId, active, onAttendance }) {
+  return <nav aria-label="Batch views" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 20, paddingBottom: 12, borderBottom: `1px solid ${T.border}` }}>
+    {[['details', 'Batch Details', 'fa-chart-line'], ['sessions', 'Sessions', 'fa-list'], ['students', 'Students', 'fa-users']].map(([view, label, icon]) => <Link key={view}
+      to={`/employee/batches/${batchId}/${view}`} aria-current={active === view ? 'page' : undefined}
+      className={`employee-btn employee-btn-sm ${active === view ? 'employee-btn-primary' : 'employee-btn-ghost'}`} style={{ textDecoration: 'none' }}><i className={`fas ${icon}`} aria-hidden="true" />{label}</Link>)}
+    {onAttendance && <button type="button" className="employee-btn employee-btn-sm employee-btn-ghost" onClick={onAttendance}><i className="fas fa-calendar-check" aria-hidden="true" />Attendance</button>}
+  </nav>
+}
+
+export function StaffBatchWorkspace({ view }) {
+  const { batchId } = useParams()
+  const navigate = useNavigate()
+  const [batch, setBatch] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [attendanceOpen, setAttendanceOpen] = useState(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setLoading(true)
+    setError('')
+    setAttendanceOpen(false)
+    api.get(`/batches/${batchId}/staff-detail-report/`, { signal: controller.signal }).then(({ data }) => {
+      const info = data.batch
+      setBatch({ ...info, course_name_display: info.course, batch_timing: info.timing, accessStatus: info.access_status })
+    }).catch(failure => { if (!controller.signal.aborted) setError(failure.response?.data?.error || 'Could not load batch information.') })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [batchId])
+
+  return <div className="employee-root">
+    <Styles />
+    <div className="employee-page-header"><div><h3>{view === 'sessions' ? 'Batch Sessions' : 'Batch Students'}</h3></div>
+      <button type="button" className="employee-btn employee-btn-ghost" onClick={() => navigate(`/employee/batches?focus_batch=${batchId}`)}><i className="fas fa-arrow-left" aria-hidden="true" />Back</button>
+    </div>
+    <BatchWorkspaceNavigation batchId={batchId} active={view} onAttendance={batch ? () => setAttendanceOpen(true) : undefined} />
+    {loading ? <Spin /> : error ? <div role="alert" style={{ padding: 20, color: T.rose }}>{error}</div> : batch && <>
+      <section style={{ marginBottom: 20, paddingBottom: 16, borderBottom: `1px solid ${T.border}` }}>
+        <h2 style={{ margin: '0 0 6px', fontSize: 22, overflowWrap: 'anywhere' }}>{getBatchDisplayName(batch)}</h2>
+        <div style={{ fontSize: 14, lineHeight: 1.8, color: T.slate }}><strong>{batch.course_name_display}</strong><br />
+          {formatSimpleDate(batch.start_date)} - {formatSimpleDate(batch.end_date)} · {batch.branch}<br />
+          {(batch.trainers || []).map(trainer => `${trainer.name}${trainer.timing ? ` · ${trainer.timing}` : ''}`).join(', ') || batch.batch_timing}
+        </div>
+        {batch.accessStatus === 'previous' && <Badge text="Previous trainer · Read only" variant="warning" />}
+      </section>
+      {view === 'sessions' ? <BatchSessionsContent key={`sessions-${batchId}`} batch={batch} /> : <BatchStudentsContent key={`students-${batchId}`} batch={batch} />}
+      {attendanceOpen && <AttendanceModal batch={batch} onClose={() => setAttendanceOpen(false)} />}
+    </>}
+  </div>
 }
 
 export function StaffBatchDetails() {
@@ -948,6 +1001,7 @@ export function StaffBatchDetails() {
         </button>
       </div>
 
+      <BatchWorkspaceNavigation batchId={batchId} active="details" />
       {loading ? <div className="employee-card"><Spin /></div> : !data ? (
         <div className="employee-card"><Empty msg="Batch details not available" icon="fa-chart-line" /></div>
       ) : (
@@ -1165,7 +1219,7 @@ export function StaffBatchDetails() {
   )
 }
 // ─── Batch Card ────────────────────────────────────────────────────────────
-function BatchCard({ batch, onViewSessions, onViewStudents, accessStatus = 'active' }) {
+function BatchCard({ batch, onViewSessions, onViewStudents, onViewAttendance, accessStatus = 'active' }) {
   const [renameOpen, setRenameOpen] = useState(false)
   const [batchCode, setBatchCode] = useState(getBatchDisplayName(batch))
   const [savingCode, setSavingCode] = useState(false)
@@ -1253,9 +1307,9 @@ function BatchCard({ batch, onViewSessions, onViewStudents, accessStatus = 'acti
               <i className="fas fa-check-circle" /> Mark Attendance
             </a>
           )}
-          <a href={`/employee/attendance-history?batch_id=${batch.id}`} onClick={() => rememberEmployeeBatchFocus(batch.id)} className="employee-btn employee-btn-sm" style={{ background: 'transparent', border: `1.5px solid ${T.navy}`, color: T.navy, textDecoration: 'none' }}>
+          <button type="button" onClick={onViewAttendance} className="employee-btn employee-btn-sm" style={{ background: 'transparent', border: `1.5px solid ${T.navy}`, color: T.navy }}>
             <i className="fas fa-eye" /> View Attendance
-          </a>
+          </button>
         </div>
         <div className="employee-batch-actions">
           {btn(isPrevious ? 'View Session History' : 'View Sessions', 'fa-list', T.rose, onViewSessions)}
@@ -1745,8 +1799,8 @@ function RequestCompletionSection({ batch, students, sessions, onSuccess, openSi
   )
 }
 
-// ─── Sessions Modal (with checkbox workflow + completion request) ────────────────
-function SessionsModal({ batch, onClose }) {
+// ─── Batch Sessions (checkbox workflow + completion request) ────────────────
+function BatchSessionsContent({ batch }) {
   const sessionIconStyle = { width: 36, height: 36, padding: 0, display: 'inline-grid', placeItems: 'center' }
   const [data, setData] = useState(null)
   const [students, setStudents] = useState([])
@@ -1921,7 +1975,7 @@ function SessionsModal({ batch, onClose }) {
   }
 
   return (
-    <Modal open onClose={() => { if (!saving) onClose() }} size="lg" title={`📋 Sessions — ${getBatchDisplayName(batch)} · ${batch.course_name_display}`}>
+    <section aria-label="Batch sessions">
       {loading ? <Spin /> : (
         <>
           <div style={{ marginBottom: 16 }}>
@@ -2073,7 +2127,7 @@ function SessionsModal({ batch, onClose }) {
             ))}
           </div>
 
-          <div style={{ maxHeight: 400, overflowY: 'auto' }}>
+          <div>
             {sessions.length === 0 ? (
               <Empty msg="No sessions created for this batch yet." icon="fa-list" />
             ) : tabSessions.length === 0 ? (
@@ -2151,18 +2205,28 @@ function SessionsModal({ batch, onClose }) {
 
         </>
       )}
-    </Modal>
+    </section>
   )
 }
 
-// ─── Students Modal ────────────────────────────────────────────────────────
-function StudentsModal({ batch, onClose }) {
+// ─── Batch Students ────────────────────────────────────────────────────────
+function BatchStudentsContent({ batch }) {
   const [students, setStudents] = useState([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
+  const [pauses, setPauses] = useState({})
+  const [error, setError] = useState('')
 
   useEffect(() => {
-    api.get(`/batches/${batch.id}/students/?include_reassigned=true`).then(r => setStudents(r.data)).finally(() => setLoading(false))
+    let canceled = false
+    setLoading(true)
+    setError('')
+    Promise.all([api.get(`/batches/${batch.id}/students/?include_reassigned=true`), api.get(`/batches/${batch.id}/student-pauses/`)]).then(([studentsResponse, pausesResponse]) => {
+      if (canceled) return
+      setStudents(studentsResponse.data)
+      setPauses(Object.fromEntries(pausesResponse.data.results.map(record => [record.student_id, record])))
+    }).catch(() => { if (!canceled) setError('Could not load batch students. Please reopen this view to retry.') }).finally(() => { if (!canceled) setLoading(false) })
+    return () => { canceled = true }
   }, [batch.id])
 
   const filtered = students.filter(s =>
@@ -2170,7 +2234,7 @@ function StudentsModal({ batch, onClose }) {
   )
 
   return (
-    <Modal open onClose={onClose} size="xl" title={`👥 Students — ${getBatchDisplayName(batch)} · ${batch.course_name_display}`}>
+    <section aria-label="Batch students">
       <div className="employee-fg" style={{ marginBottom: 16 }}>
         <input
           className="employee-input"
@@ -2179,14 +2243,14 @@ function StudentsModal({ batch, onClose }) {
           onChange={e => setSearch(e.target.value)}
         />
       </div>
-      {loading ? <Spin /> : filtered.length === 0 ? (
+      {loading ? <Spin /> : error ? <div role="alert" style={{ color: T.rose, padding: 16 }}>{error}</div> : filtered.length === 0 ? (
         <Empty msg="No students in this batch" icon="fa-users" />
       ) : (
         <div style={{ overflowX: 'auto' }}>
           <table className="employee-table">
             <thead>
               <tr>
-                <th>#</th><th>Student ID</th><th>Name</th><th>Email</th><th>Mobile</th><th>Course</th>
+                <th>#</th><th>Student ID</th><th>Name</th><th>Email</th><th>Mobile</th><th>Course</th><th>Action</th>
               </tr>
             </thead>
             <tbody>
@@ -2197,14 +2261,20 @@ function StudentsModal({ batch, onClose }) {
                   <td style={{ fontWeight: 600 }}>{s.first_name} {s.last_name} {s.batch_status === 'reassigned' && <Badge text="Reassigned" variant="warning" />}</td>
                   <td style={{ fontSize: 12 }}>{s.email}</td>
                   <td>{s.mobile_no}</td>
-                  <td>{s.course}</td>
+                  <td><span title={s.course} style={{ display: 'block', maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.course}</span></td>
+                  <td style={{ width: 146 }}><StudentPauseActions student={s} batch={batch} pause={pauses[s.id]} disabled={batch.accessStatus === 'previous' || s.batch_status === 'reassigned'} onChange={record => setPauses(previous => {
+                    const next = { ...previous }
+                    if (record.is_active) next[s.id] = record
+                    else delete next[s.id]
+                    return next
+                  })} /></td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-    </Modal>
+    </section>
   )
 }
 

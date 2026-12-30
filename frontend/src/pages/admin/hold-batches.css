@@ -1,0 +1,73 @@
+.hold-batches-page { color: #26313a; min-width: 0; padding: 4px 0 24px; }
+.hold-batches-page * { box-sizing: border-box; }
+.hold-page-heading { display: flex; flex-wrap: wrap; gap: 24px; align-items: center; justify-content: space-between; margin-bottom: 24px; }
+.hold-heading-identity { display: flex; gap: 12px; align-items: center; }
+.hold-heading-mark { display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid #e3d5d9; border-radius: 8px; color: #a14459; background: #fff; }
+.hold-page-eyebrow { display: block; font-size: 10px; font-weight: 600; color: #75818a; margin-bottom: 3px; }
+.hold-page-heading h2 { font-size: 23px; line-height: 1.3; margin: 0; letter-spacing: 0; color: #26313a; }
+.hold-board-summary { display: flex; gap: 28px; margin: 0; }
+.hold-board-summary div { display: flex; flex-direction: column-reverse; gap: 3px; min-width: 58px; }
+.hold-board-summary dt { font-size: 11px; color: #76828b; }
+.hold-board-summary dd { margin: 0; font-size: 22px; line-height: 1.2; font-weight: 700; color: #334550; font-variant-numeric: tabular-nums; }
+.hold-page-toolbar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; padding: 15px 0; margin-bottom: 20px; border-top: 1px solid #dfe4e7; border-bottom: 1px solid #dfe4e7; }
+.hold-page-tabs { display: flex; gap: 4px; background: #e8edef; padding: 4px; border-radius: 6px; }
+.hold-page-tabs button { min-height: 35px; border: 0; background: transparent; color: #67747d; padding: 8px 15px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border-radius: 4px; font-size: 13px; cursor: pointer; }
+.hold-page-tabs button.selected { background: #fff; color: #263c44; box-shadow: 0 1px 4px #24354114; font-weight: 700; }
+.hold-page-tabs button:focus-visible { outline: 2px solid #267767; outline-offset: 2px; }
+.hold-search { display: flex; gap: 8px; align-items: center; border: 1px solid #d7dfe3; border-radius: 6px; padding: 0 11px; background: #fff; width: 300px; max-width: 100%; min-width: 0; color: #77858c; margin: 0; }
+.hold-search input { border: 0; outline: 0; min-width: 0; width: 100%; padding: 11px 0; background: transparent; color: #334550; font-size: 12px; }
+.hold-search:focus-within { outline: 2px solid #2f7c70; outline-offset: 1px; }
+.hold-history { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #63717b; margin: 0 0 0 auto; cursor: pointer; }
+.hold-history input { accent-color: #267767; width: 15px; height: 15px; }
+.hold-record-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.hold-student-record { --case-accent: #a14459; --case-soft: #f8eef1; border: 1px solid #dce3e7; border-left: 3px solid var(--case-accent); border-radius: 6px; background: #fff; min-width: 0; overflow: hidden; box-shadow: 0 2px 5px #23343b03; }
+.hold-student-record.leave-record { --case-accent: #287769; --case-soft: #eaf5f1; }
+.hold-student-record.reactivated-record { --case-accent: #617381; --case-soft: #edf1f4; }
+.hold-student-header { display: flex; align-items: center; gap: 12px; padding: 18px 22px; border-bottom: 1px solid #edf0f2; }
+.hold-student-avatar { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 6px; background: var(--case-soft); color: var(--case-accent); font-size: 12px; font-weight: 700; flex-shrink: 0; }
+.hold-student-identity { flex: 1; min-width: 0; }
+.hold-student-identity h3 { font-size: 15px; line-height: 1.4; margin: 0 0 3px; overflow-wrap: anywhere; letter-spacing: 0; font-weight: 700; color: #293c46; }
+.hold-student-identity > span { display: block; font-size: 11px; color: #7a858c; overflow-wrap: anywhere; }
+.hold-record-tags { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 16px; }
+.hold-branch { display: flex; align-items: center; gap: 4px; font-size: 11px; color: #6f7c85; }
+.hold-record-state { font-size: 11px; font-weight: 600; color: var(--case-accent); background: var(--case-soft); padding: 6px 9px; border-radius: 4px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.hold-record-details { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, .8fr) minmax(270px, 1fr); gap: 26px; padding: 20px 22px; }
+.hold-course, .hold-trainer { margin: 0; display: grid; align-content: start; gap: 14px; min-width: 0; }
+.hold-record-details dt { font-size: 10px; color: #7b878e; margin: 0 0 5px; }
+.hold-record-details dd { margin: 0; font-size: 12px; color: #3b4d58; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.hold-trainer { padding-left: 22px; border-left: 1px solid #edf0f2; }
+.hold-schedule { min-width: 0; padding-left: 22px; border-left: 1px solid #edf0f2; }
+.hold-schedule-label { display: flex; gap: 6px; align-items: center; color: #6f7e87; font-size: 11px; }
+.hold-duration { color: #287769; margin-left: auto; font-size: 10px; font-weight: 600; }
+.hold-period { display: grid; grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr); gap: 12px; align-items: center; margin-top: 17px; }
+.hold-period > svg { color: #a2afb7; margin-top: 16px; }
+.hold-period > div { min-width: 0; }
+.hold-period > div > span { display: block; font-size: 10px; color: #89949b; margin-bottom: 7px; }
+.hold-period strong { display: block; font-size: 13px; color: #344b55; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; line-height: 1.5; }
+.hold-original-end { display: block; color: #7b878e; font-size: 10px; margin-top: 10px; }
+.hold-reason { padding: 15px 22px; border-top: 1px solid #e5eaed; background: #f7f9fa; display: flex; align-items: baseline; gap: 16px; }
+.hold-reason > span:first-child { font-size: 12px; font-weight: 600; color: #455863; flex-shrink: 0; min-width: 78px; }
+.hold-reason p { flex: 1; min-width: 0; font-size: 13px; color: #334954; line-height: 1.65; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.hold-scheduled-note { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; color: #8b6a2d; flex-shrink: 0; }
+.hold-empty { padding: 60px 20px; text-align: center; font-size: 13px; color: #6c7785; border-bottom: 1px solid #e3e8ec; }
+.hold-error { color: #b42318; }
+@media (max-width: 1100px) {
+  .hold-record-details { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
+  .hold-schedule { grid-column: 1 / -1; border-left: 0; border-top: 1px solid #edf0f2; padding: 15px 0 0; }
+  .hold-period { max-width: 350px; margin-top: 12px; }
+  .hold-duration { margin-left: 8px; }
+}
+@media (max-width: 640px) {
+  .hold-page-heading { gap: 20px; }
+  .hold-board-summary { width: 100%; gap: 30px; }
+  .hold-history { margin-left: 0; }
+  .hold-search { width: 100%; order: 3; }
+  .hold-student-header { padding: 16px; flex-wrap: wrap; gap: 10px; }
+  .hold-record-tags { width: 100%; justify-content: space-between; padding-top: 3px; }
+  .hold-record-details { padding: 16px; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .hold-course { gap: 12px; }
+  .hold-trainer { padding: 0; border: 0; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+  .hold-reason { padding: 12px 16px; flex-wrap: wrap; gap: 6px; }
+  .hold-reason p { flex-basis: 100%; }
+  .hold-scheduled-note { margin-left: 0; }
+}

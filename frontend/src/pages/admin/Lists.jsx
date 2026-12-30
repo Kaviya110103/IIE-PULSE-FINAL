@@ -5,6 +5,7 @@ import { ConfirmModal } from '../../components/common/index.jsx'
 import { useAuth } from '../../context/AuthContext'
 import toast from 'react-hot-toast'
 import SearchableSelect from '../../components/common/SearchableSelect'
+import { savedInstallments, editInstallment } from '../../feeInstallments'
 
 // ── Design tokens (match AdminPages) ─────────────────────────────────────────
 const T = {
@@ -957,6 +958,21 @@ export function StudentsList({ adminView = true }) {
   )
 }
 
+function InstallmentAmountInput({ amount, number, onSave }) {
+  const [draft, setDraft] = useState(String(amount / 100))
+  useEffect(() => { setDraft(String(amount / 100)) }, [amount])
+  const save = () => {
+    if (draft === String(amount / 100)) return
+    try { onSave(draft) } catch (error) { toast.error(error.message); setDraft(String(amount / 100)) }
+  }
+  return <Inp type="number" min="0" step="1" value={draft} aria-label={`Installment ${number} amount`}
+    onChange={event => setDraft(event.target.value)} onBlur={save}
+    onKeyDown={event => {
+      if (event.key === 'Enter') { event.preventDefault(); save(); event.currentTarget.blur() }
+      if (event.key === 'Escape') { event.preventDefault(); setDraft(String(amount / 100)) }
+    }} />
+}
+
 function StudentForm({ item, publicUser, courses, counselorBranch, onClose, onSaved }) {
   const isEdit = !!item
   const initializedEditCourses = useRef(false)
@@ -1076,7 +1092,14 @@ function StudentForm({ item, publicUser, courses, counselorBranch, onClose, onSa
     return Math.max(baseFee - discount, 0)
   }
   const today = new Date().toLocaleDateString('en-CA')
-  const planFor = id => paymentPlans[String(id)] || { registration_amount: '', payment_plan: 'installments', installment_1_due_date: '', installment_2_due_date: '', full_amount: '' }
+  const installmentsAllowed = id => {
+    const course = courses.find(course => String(course.id) === String(id))
+    return feeValue(feeAdjustments[String(id)]?.course_fee || course?.fee) > 18900
+  }
+  const planFor = id => {
+    const plan = paymentPlans[String(id)] || { registration_amount: '', payment_plan: 'installments', installment_1_due_date: '', installment_2_due_date: '', installment_3_due_date: '', full_amount: '' }
+    return installmentsAllowed(id) ? plan : { ...plan, payment_plan: 'full', installment_2_due_date: '' }
+  }
   const updatePlan = (id, key, value) => setPaymentPlans(prev => ({ ...prev, [String(id)]: { ...planFor(id), [key]: value } }))
 
   const selectedCourseIds = courseIds.filter(Boolean)
@@ -1160,6 +1183,11 @@ function StudentForm({ item, publicUser, courses, counselorBranch, onClose, onSa
           if (remainingCents > 0 && (!plan.installment_1_due_date || plan.installment_1_due_date < today)) throw new Error('Choose a current or future first payment due date')
           if (plan.payment_plan === 'installments' && remainingCents > 0 && (!plan.installment_2_due_date || plan.installment_2_due_date < plan.installment_1_due_date)) throw new Error('Choose a second due date on or after the first')
           Object.assign(feePayload[id], { ...plan, registration_amount: feeValue(plan.registration_amount), installment_1_amount: plan.payment_plan === 'full' ? remainingCents / 100 : Math.floor(remainingCents / 2) / 100 })
+          if (plan.payment_plan === 'installments') {
+            if (remainingCents % 100 !== 0) throw new Error('Use whole rupee fee and discount amounts for an installment plan')
+            if (remainingCents > 0 && (!plan.installment_3_due_date || plan.installment_3_due_date < plan.installment_2_due_date)) throw new Error('Choose a third due date on or after the second')
+            savedInstallments(plan, remainingCents).forEach((amount, index) => { feePayload[id][`installment_${index + 1}_amount`] = amount / 100 })
+          }
         }
       })
       fd.append('course_fee_overrides', JSON.stringify(feePayload))
@@ -1286,14 +1314,17 @@ function StudentForm({ item, publicUser, courses, counselorBranch, onClose, onSa
                             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}><span>Registration amount</span><strong>₹{Number(saved.registration_amount || 0).toLocaleString('en-IN')}</strong></div>
                             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}><span>Balance</span><strong>₹{balance.toLocaleString('en-IN')}</strong></div>
                             <strong>{saved.payment_plan === 'full' ? 'Full payment' : saved.payment_plan === 'installments' ? 'Installments' : 'Existing payment plan'}</strong>
-                            {(saved.payment_plan === 'full' ? [1] : [1, 2]).map(number => <div key={number} style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12 }}><span>{saved.payment_plan === 'full' ? 'Full payment' : `Installment ${number}`}</span><strong>{saved[`installment_${number}_amount`] == null ? '-' : `₹${Number(saved[`installment_${number}_amount`]).toLocaleString('en-IN')}`}</strong><span>{saved[`installment_${number}_due_date`] || 'No due date'}</span></div>)}
+                            {(saved.payment_plan === 'full' ? [1] : saved.installment_3_amount != null ? [1, 2, 3] : [1, 2]).map(number => <div key={number} style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12 }}><span>{saved.payment_plan === 'full' ? 'Full payment' : `Installment ${number}`}</span><strong>{saved[`installment_${number}_amount`] == null ? '-' : `₹${Number(saved[`installment_${number}_amount`]).toLocaleString('en-IN')}`}</strong><span>{saved[`installment_${number}_due_date`] || 'No due date'}</span></div>)}
                           </div>
                         })()}
                         {!isEdit && (() => {
                           const plan = planFor(c.id)
                           const remainingCents = Math.max(0, Math.round((actualFee - feeValue(plan.registration_amount)) * 100))
-                          const firstAmount = Math.floor(remainingCents / 2) / 100
-                          const secondAmount = (remainingCents - Math.floor(remainingCents / 2)) / 100
+                          const amounts = savedInstallments(plan, remainingCents)
+                          const saveAmount = (index, value) => {
+                            const edited = editInstallment(amounts, index, value)
+                            setPaymentPlans(previous => ({ ...previous, [String(c.id)]: { ...planFor(c.id), installment_amounts: edited, installment_balance_cents: remainingCents } }))
+                          }
                           return <div style={{ display: 'grid', gap: 10, marginTop: 12 }}>
                             <div className="ls-row-grid-2">
                               <label style={{ display: 'grid', gap: 5 }}>Registration amount<Inp type="number" min="0" max={actualFee} step="1" value={plan.registration_amount} onChange={e => updatePlan(c.id, 'registration_amount', e.target.value === '' ? '' : String(Math.max(0, Math.trunc(Number(e.target.value) || 0))))} /></label>
@@ -1305,19 +1336,18 @@ function StudentForm({ item, publicUser, courses, counselorBranch, onClose, onSa
                             <div>
                               <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Payment schedule</div>
                               <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap' }}>
-                                {[['full', 'Full payment'], ['installments', 'Installments']].map(([value, label]) => <label key={value} style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input type="radio" name={`payment-plan-${c.id}`} checked={plan.payment_plan === value} onChange={() => updatePlan(c.id, 'payment_plan', value)} />{label}</label>)}
+                                {(installmentsAllowed(c.id) ? [['full', 'Full payment'], ['installments', 'Installments']] : [['full', 'Full payment']]).map(([value, label]) => <label key={value} style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input type="radio" name={`payment-plan-${c.id}`} checked={plan.payment_plan === value} onChange={() => updatePlan(c.id, 'payment_plan', value)} />{label}</label>)}
                               </div>
                             </div>
                             {plan.payment_plan === 'full' ? <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1fr)', gap: 12, alignItems: 'end' }}>
                               <label style={{ display: 'grid', gap: 6, minWidth: 0, fontWeight: 700 }}>Full payment amount<Inp type="number" min="0" step="0.01" value={plan.full_amount} onChange={e => updatePlan(c.id, 'full_amount', e.target.value)} placeholder={(remainingCents / 100).toFixed(2)} required /></label>
                               <label style={{ display: 'grid', gap: 6, minWidth: 0, fontWeight: 700 }}>Due date<Inp type="date" min={today} value={plan.installment_1_due_date} onChange={e => updatePlan(c.id, 'installment_1_due_date', e.target.value)} required={remainingCents > 0} /></label>
                             </div> : <div style={{ display: 'grid', gap: 8 }}>
-                              {[{ number: 1, amount: firstAmount, due: plan.installment_1_due_date, min: today, key: 'installment_1_due_date' },
-                                { number: 2, amount: secondAmount, due: plan.installment_2_due_date, min: plan.installment_1_due_date || today, key: 'installment_2_due_date' }].map(row => <div key={row.number} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(170px, .9fr)', gap: 14, alignItems: 'center', padding: '12px 14px', border: `1px solid ${T.border}`, borderLeft: `4px solid ${row.number === 1 ? T.sage : T.navy}`, borderRadius: 8, background: 'white' }}>
-                                <div style={{ minWidth: 0 }}><div style={{ fontSize: 11, color: T.slate, fontWeight: 800, textTransform: 'uppercase' }}>Installment {row.number}</div><div style={{ color: T.navy, fontSize: 18, fontWeight: 900, marginTop: 3 }}>₹{row.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div></div>
+                              {[1, 2, 3].map(number => ({ number, amount: amounts[number - 1], due: plan[`installment_${number}_due_date`], min: number === 1 ? today : plan[`installment_${number - 1}_due_date`] || today, key: `installment_${number}_due_date` })).map(row => <div key={row.number} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(170px, .9fr)', gap: 14, alignItems: 'center', padding: '12px 14px', border: `1px solid ${T.border}`, borderLeft: `4px solid ${row.number === 1 ? T.sage : T.navy}`, borderRadius: 8, background: 'white' }}>
+                                <div style={{ minWidth: 0 }}><div style={{ fontSize: 11, color: T.slate, fontWeight: 800, textTransform: 'uppercase', marginBottom: 6 }}>Installment {row.number}</div><InstallmentAmountInput amount={row.amount} number={row.number} onSave={value => saveAmount(row.number - 1, value)} /></div>
                                 <label style={{ display: 'grid', gap: 5, minWidth: 0, fontSize: 12, fontWeight: 700, color: T.slate }}>Due date<Inp type="date" min={row.min} value={row.due} onChange={e => updatePlan(c.id, row.key, e.target.value)} required={remainingCents > 0} /></label>
                               </div>)}
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', borderRadius: 8, background: 'rgba(244,169,64,.1)', color: T.slate }}><i className="fas fa-hourglass-half" style={{ color: T.amber }} /><span><strong style={{ color: T.navy }}>Installment 3</strong> · Available only if balance remains after installment 2.</span></div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', borderRadius: 8, background: 'rgba(244,169,64,.1)', color: T.slate }}><i className="fas fa-hourglass-half" style={{ color: T.amber }} /><span><strong style={{ color: T.navy }}>Installment 4</strong> · Available only if balance remains after installment 3.</span></div>
                             </div>}
                           </div>
                         })()}
@@ -2460,7 +2490,7 @@ export function CoursesList() {
   useEffect(() => { load() }, [])
   const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean)
   const filteredCourses = data.filter(course => {
-    const text = [course.title, course.course_name, course.course_type, course.duration].filter(Boolean).join(' ').toLowerCase()
+    const text = [course.title, course.course_name, course.course_type, course.duration, course.total_hours].filter(Boolean).join(' ').toLowerCase()
     return terms.every(term => text.includes(term))
   })
 
@@ -2487,6 +2517,7 @@ export function CoursesList() {
                   <th>Course</th>
                   <th>Type</th>
                   <th>Duration</th>
+                  <th>Total Hours</th>
                   <th>Fee</th>
                   <th>Logsheet</th>
                   <th>Created</th>
@@ -2503,6 +2534,7 @@ export function CoursesList() {
                     </td>
                     <td><Badge text={c.course_type} variant={typeVar[c.course_type] || 'default'} /></td>
                     <td style={{ fontSize: 13, color: T.slate }}>{c.duration || 'Duration missing'}</td>
+                    <td style={{ fontSize: 13, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{c.total_hours != null ? `${c.total_hours} Hours` : <span title="Not set" style={{ color: T.slateLight }}>—</span>}</td>
                     <td style={{ fontSize: 13, fontWeight: 600, color: T.sage }}>
                       {c.fee ? `₹${Number(c.fee).toLocaleString('en-IN')}` : '—'}
                     </td>
@@ -2543,6 +2575,7 @@ function CourseForm({ item, onClose, onSaved }) {
     course_name: item?.course_name || '',
     course_type: item?.course_type || '',
     duration: item?.duration || '',
+    total_hours: item?.total_hours ?? '',
     fee: item?.fee || ''
   })
   const [file, setFile] = useState(null)
@@ -2575,6 +2608,7 @@ function CourseForm({ item, onClose, onSaved }) {
       fd.append('title', form.title.trim())
       if (form.course_type) fd.append('course_type', form.course_type)
       fd.append('duration', form.duration)
+      fd.append('total_hours', form.total_hours)
       if (form.fee) fd.append('fee', form.fee)
       if (file) fd.append('course_logsheet', file)
       if (item) { await api.patch(`/courses/${item.id}/`, fd); toast.success('Course updated!') }
@@ -2582,7 +2616,7 @@ function CourseForm({ item, onClose, onSaved }) {
       onSaved()
     } catch (err) {
       const d = err.response?.data || {}
-      toast.error(d.title?.[0] || d.duration?.[0] || d.course_name?.[0] || d.detail || 'Save failed')
+      toast.error(d.title?.[0] || d.total_hours?.[0] || d.duration?.[0] || d.course_name?.[0] || d.detail || 'Save failed')
     } finally { setSaving(false) }
   }
 
@@ -2645,6 +2679,11 @@ function CourseForm({ item, onClose, onSaved }) {
             placeholder="e.g. 2 months"
             required
           />
+        </FG>
+
+        <FG label="Total Hours">
+          <Inp type="number" aria-label="Total Hours" min="1" max="99999999" step="1" value={form.total_hours}
+            onChange={e => setForm(p => ({ ...p, total_hours: e.target.value }))} placeholder="e.g. 120" />
         </FG>
 
         <FG label={`Logsheet PDF${!item ? ' *' : ''}`} hint="Only PDF, max 10MB">
