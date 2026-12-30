@@ -22,6 +22,7 @@ class Courses(models.Model):
     course_name = models.CharField(max_length=255, unique=True)
     course_type = models.CharField(max_length=100, blank=True, null=True)
     duration = models.CharField(max_length=50, blank=True, null=True)
+    total_hours = models.PositiveIntegerField(null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(99999999)])
     fee = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     course_logsheet = models.FileField (
             upload_to = 'course_logsheets/' ,
