@@ -21,6 +21,7 @@
 - Browser scenarios cover Hold/Unhold/Long Leave, staff page navigation and read-only access, payment Undo/cancel/error handling, and assessment expiry display.
 - Assessment boundary tests cover availability at 47:59:59, expiry at 48:00:00, submission after legacy short windows, and unchanged assignments retaining their original timestamp.
 - An outdated manual-publish test now asserts the already-retired endpoint remains disabled and sends no push notification. No publishing behavior was changed.
+- CI regression tests explicitly disable HTTPS redirects and secure-only cookies for their HTTP test client. Production defaults in `.env.example` and Django settings remain unchanged.
 
 ## Migration and Deployment Safety
 
