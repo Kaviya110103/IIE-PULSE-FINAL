@@ -77,6 +77,10 @@ jobs:
           DATABASE_URL: ""
           DB_NAME: ""
           ALLOW_SQLITE_DEV: "1"
+          # Django's test client uses HTTP; the template otherwise forces HTTPS.
+          DJANGO_SECURE_SSL_REDIRECT: "False"
+          DJANGO_SESSION_COOKIE_SECURE: "False"
+          DJANGO_CSRF_COOKIE_SECURE: "False"
         run: python manage.py test connect --noinput
 
       - name: Installment calculation tests
