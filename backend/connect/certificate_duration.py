@@ -4,7 +4,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from .models import Courses
 
 
-def certificate_course_label(completed, batch=None):
+def certificate_course_parts(completed, batch=None):
     name = str(completed.course_name or completed.course or '').strip()
     if batch and batch.course_name_id:
         course = batch.course_name
@@ -14,9 +14,18 @@ def certificate_course_label(completed, batch=None):
         course = matches[0] if len(matches) == 1 else None
     # Titles remain editable for issued certificates; retain the snapshot if the course is unavailable.
     if course is None and completed.certificate_course_label:
-        return completed.certificate_course_label
+        saved = completed.certificate_course_label
+        suffix = f' ({name})'
+        if name and saved.endswith(suffix):
+            return saved[:-len(suffix)], name
+        return '', saved
     title = str(course.title or '').strip() if course else ''
-    return f'{title} ({name})' if title else name or 'Course'
+    return title, name or 'Course'
+
+
+def certificate_course_label(completed, batch=None):
+    title, name = certificate_course_parts(completed, batch)
+    return f'{title} ({name})' if title else name
 
 
 def duration_to_hours(duration):

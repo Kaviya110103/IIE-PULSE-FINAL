@@ -7,6 +7,8 @@ from rest_framework_simplejwt.views import TokenRefreshView
 from connect import api_views as v
 from connect import daily_activity
 from connect import incompletion_views
+from connect import student_pauses
+from connect import fee_review
 from connect.api_views import add_fee_payment, admin_fee_payment_requests, create_fee_bill_link, create_fee_payment_request, forgot_password, generate_bill, process_fee_payment_request, reset_password, student_fee_details,admin_fee_list
 
 from connect.api_views import (
@@ -99,6 +101,10 @@ urlpatterns = [
     path('api/batches/<int:pk>/', v.BatchDetailView.as_view()),
     path('api/batches/<int:batch_id>/rename-code/', v.rename_batch_code),
     path('api/batches/<int:batch_id>/students/', v.get_batch_students),
+    path('api/batches/<int:batch_id>/student-pauses/', student_pauses.batch_student_pauses),
+    path('api/batches/<int:batch_id>/students/<int:student_id>/pause/', student_pauses.create_student_pause),
+    path('api/batches/<int:batch_id>/students/<int:student_id>/reactivate/', student_pauses.reactivate_student_pause),
+    path('api/admin/student-pauses/', student_pauses.admin_student_pauses),
     path('api/batches/<int:batch_id>/staff-detail-report/', v.staff_batch_detail_report),
     path('api/batches/<int:batch_id>/sessions/', v.batch_sessions),
     path('api/batches/<int:batch_id>/sessions-logsheet/', v.get_batch_sessions_with_logsheet),
@@ -320,8 +326,10 @@ urlpatterns = [
 
 
     path('api/fees/<int:fee_id>/request/', create_fee_payment_request),
+    path('api/fees/<int:fee_id>/installments/<int:installment_number>/due-date/', v.set_fee_installment_due_date),
     path('api/fees/payment-requests/', admin_fee_payment_requests),
     path('api/fees/payment-requests/<int:request_id>/process/', process_fee_payment_request),
+    path('api/fees/payment-requests/<int:request_id>/undo/', fee_review.undo_fee_payment_review),
 ]
 
 urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
