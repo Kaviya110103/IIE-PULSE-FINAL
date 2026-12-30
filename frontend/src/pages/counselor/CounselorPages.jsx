@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import CertificatePreview from '../../components/CertificatePreview'
+import InstallmentDueDatePicker from '../../components/InstallmentDueDatePicker'
 import api from '../../api/client'
 import toast from 'react-hot-toast'
 import SearchableSelect from '../../components/common/SearchableSelect'
@@ -65,6 +66,23 @@ const css = `
   .counselor-table tr:last-child td { border-bottom: none; }
   .counselor-table tr { transition: background .15s; }
   .counselor-table tr:hover td { background: rgba(244,169,64,.04); }
+
+  .counselor-assigned-header { justify-content: flex-start; gap: 16px; padding: 12px 16px; }
+  .counselor-assigned-header .counselor-input { width: 230px; max-width: 100%; }
+  table.counselor-table.counselor-assigned-table { table-layout: fixed; width: 100%; min-width: 1000px; }
+  .counselor-assigned-table th { padding: 10px 8px; font-size: 10px; letter-spacing: 0; }
+  .counselor-assigned-table td { padding: 9px 8px; font-size: 12px; vertical-align: middle; }
+  .counselor-assigned-table .assigned-clip { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .counselor-assigned-table .assigned-course-name { width: 150px; max-width: 100%; cursor: help; }
+  .counselor-assigned-table .assigned-stack { display: grid; gap: 5px; min-width: 0; }
+  .counselor-assigned-table .assigned-stack > * { min-width: 0; max-width: 100%; }
+  .counselor-assigned-table .assigned-stack .assigned-clip > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; box-sizing: border-box; }
+  .counselor-assigned-table .assigned-person { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .counselor-assigned-table .assigned-person > :first-child { flex-shrink: 0; }
+  .counselor-assigned-table .assigned-person > :last-child { min-width: 0; }
+  .counselor-assigned-table .counselor-btn { width: 100%; height: 30px; justify-content: center; padding: 5px 7px; font-size: 11px; gap: 5px; }
+  .counselor-assigned-table .assigned-balance { min-height: 30px; display: flex; align-items: center; justify-content: flex-end; font-variant-numeric: tabular-nums; }
+  .counselor-assigned-table .assigned-money { text-align: right; }
 
   .counselor-btn {
     display: inline-flex; align-items: center; gap: 7px;
@@ -2236,7 +2254,7 @@ export function CounselorAssignedStudents() {
   const [feeModal, setFeeModal] = useState(null)
   const [feeData, setFeeData] = useState(null)
   const [feeByStudent, setFeeByStudent] = useState({})
-  const [payForm, setPayForm] = useState({ amount: '', payment_mode: 'cash', transaction_id: '', installment_number: null, installment_3_due_date: '' })
+  const [payForm, setPayForm] = useState({ amount: '', payment_mode: 'cash', transaction_id: '', installment_number: null, installment_3_due_date: '', installment_4_due_date: '' })
   const [screenshot, setScreenshot] = useState(null)
   const [saving, setSaving] = useState(false)
   const [completingId, setCompletingId] = useState(null)
@@ -2331,12 +2349,19 @@ export function CounselorAssignedStudents() {
       if (!fee) return toast.error('No fee record found for this student')
       setFeeData(fee)
       setFeeModal(student)
-      setPayForm({ amount: '', payment_mode: 'cash', transaction_id: '', installment_number: null, installment_3_due_date: '' })
+      setPayForm({ amount: '', payment_mode: 'cash', transaction_id: '', installment_number: null, installment_3_due_date: '', installment_4_due_date: '' })
       setScreenshot(null)
     } catch (err) {
       console.error('Error loading fee data:', err)
       toast.error('Failed to load fee data')
     }
+  }
+
+  const saveInstallmentDueDate = async (fee, number, date) => {
+    const { data } = await api.patch(`/fees/${fee.id}/installments/${number}/due-date/`, { due_date: date })
+    const update = record => record?.id === fee.id ? { ...record, installments: record.installments.map(item => item.number === number ? { ...item, due_date: data.due_date } : item) } : record
+    setFeeData(previous => update(previous))
+    setFeeByStudent(previous => ({ ...previous, [fee.student_id]: (previous[fee.student_id] || []).map(update) }))
   }
 
   const handleCompleteStudent = async (student, courseEnrollment = null) => {
@@ -2369,7 +2394,12 @@ export function CounselorAssignedStudents() {
     if (!normalizedAmount || !Number.isFinite(numericAmount) || numericAmount <= 0) return toast.error('Enter valid amount')
     if (numericAmount > Number(feeData.balance || 0)) return toast.error(`Amount exceeds balance of ₹${feeData.balance}`)
     if (feeData.payment_plan !== 'legacy' && payForm.installment_number !== feeData.next_installment) return toast.error('Select the available installment')
-    if (payForm.installment_number === 3 && !payForm.installment_3_due_date) return toast.error('Choose installment 3 due date')
+    if (feeData.payment_plan !== 'legacy') {
+      const installment = feeData.installments?.find(item => item.number === payForm.installment_number)
+      const dueDate = installment?.due_date
+      if (!dueDate) return toast.error('Choose a due date before selecting the installment')
+      if (installment?.min_due_date && dueDate < installment.min_due_date) return toast.error('Choose a date after the previous approved payment')
+    }
     if (payForm.payment_mode !== 'cash' && !payForm.transaction_id.trim()) return toast.error('Transaction ID is required')
     if (payForm.payment_mode !== 'cash' && !screenshot) return toast.error('Payment screenshot is required')
 
@@ -2380,7 +2410,6 @@ export function CounselorAssignedStudents() {
       fd.append('payment_mode', payForm.payment_mode)
       fd.append('notes', payForm.transaction_id)
       if (payForm.installment_number) fd.append('installment_number', String(payForm.installment_number))
-      if (payForm.installment_3_due_date) fd.append('installment_3_due_date', payForm.installment_3_due_date)
       if (screenshot) fd.append('screenshot', screenshot)
 
       // DEBUG - remove after testing
@@ -2403,7 +2432,7 @@ export function CounselorAssignedStudents() {
         pending_amount: Number(prev?.pending_amount || 0) + numericAmount,
         balance: Math.max(Number(prev?.balance || 0) - numericAmount, 0),
       }))
-      setPayForm({ amount: '', payment_mode: 'cash', transaction_id: '', installment_number: null, installment_3_due_date: '' })
+      setPayForm({ amount: '', payment_mode: 'cash', transaction_id: '', installment_number: null, installment_3_due_date: '', installment_4_due_date: '' })
       setScreenshot(null)
       loadStudents() // Refresh the list
     } catch (err) {
@@ -2438,14 +2467,14 @@ export function CounselorAssignedStudents() {
       <PH title="👤 Assigned Students" sub={`Students currently assigned to trainers in ${counselorBranch} branch`} />
 
       <div className="counselor-card">
-        <div className="counselor-card-header" style={{ justifyContent: 'space-between' }}>
+        <div className="counselor-card-header counselor-assigned-header">
           <h5>Assigned Students ({filtered.length})</h5>
           <input
             className="counselor-input"
             placeholder="Search by name or ID..."
+            aria-label="Search assigned students"
             value={search}
             onChange={e => setSearch(e.target.value)}
-            style={{ width: 220 }}
           />
         </div>
         {loading ? (
@@ -2454,7 +2483,10 @@ export function CounselorAssignedStudents() {
           <Empty msg="No assigned students found in your branch" icon="fa-user-slash" />
         ) : (
           <div style={{ overflowX: 'auto' }}>
-            <table className="counselor-table">
+            <table className="counselor-table counselor-assigned-table">
+              <colgroup>
+                {[3, 18, 15, 7, 11, 13, 10, 11, 12].map((width, index) => <col key={index} style={{ width: `${width}%` }} />)}
+              </colgroup>
               <thead>
                 <tr>
                   <th>#</th>
@@ -2463,7 +2495,7 @@ export function CounselorAssignedStudents() {
                   <th>Branch</th>
                   <th>Trainer</th>
                   <th>Batch</th>
-                  <th>Balance Fee</th>
+                  <th className="assigned-money">Balance Fee</th>
                   <th>Fee Payment</th>
                   <th>Completed</th>
                 </tr>
@@ -2477,36 +2509,38 @@ export function CounselorAssignedStudents() {
                     <tr key={x.id}>
                       <td style={{ color: T.slate, fontSize: 12 }}>{i + 1}</td>
                       <td>
-                        <div className="counselor-person-cell" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                          <Avatar name={x.first_name} size={34} />
+                        <div className="counselor-person-cell assigned-person">
+                          <Avatar name={x.first_name} size={28} />
                           <div>
-                            <div style={{ fontWeight: 600, fontSize: 13 }}>{x.first_name} {x.last_name}</div>
-                            <div style={{ fontSize: 11, color: T.slate }}>{x.student_id}</div>
+                            <div className="assigned-clip" title={`${x.first_name} ${x.last_name || ''}`} style={{ fontWeight: 600, fontSize: 12 }}>{x.first_name} {x.last_name}</div>
+                            <div className="assigned-clip" title={x.student_id} style={{ fontSize: 10, color: T.slate }}>{x.student_id}</div>
                           </div>
                         </div>
                       </td>
-                      <td style={{ fontSize: 13 }}>{(x.course_names || [x.course]).filter(Boolean).join(', ')}</td>
-                      <td><Badge text={x.branch} variant="info" /></td>
+                      <td><span className="assigned-clip assigned-course-name" title={(x.course_names || [x.course]).filter(Boolean).join(', ')}>{(x.course_names || [x.course]).filter(Boolean).join(', ')}</span></td>
+                      <td><span className="assigned-clip" title={x.branch}><Badge text={x.branch} variant="info" /></span></td>
                       <td>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, minWidth: 120 }}>
+                        <div className="assigned-stack">
                           {trainerNames.length
-                            ? trainerNames.map(name => <Badge key={name} text={name} variant="teal" />)
+                            ? trainerNames.map(name => <span key={name} className="assigned-clip" title={name}><Badge text={name} variant="teal" /></span>)
                             : <Badge text="—" variant="teal" />}
                         </div>
                       </td>
                       <td style={{ fontSize: 12 }}>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, minWidth: 120 }}>
+                        <div className="assigned-stack">
                           {batchCodesForStudent(x).length
-                            ? batchCodesForStudent(x).map(code => <Badge key={code} text={code} variant="info" />)
+                            ? batchCodesForStudent(x).map(code => <span key={code} className="assigned-clip" title={code}><Badge text={code} variant="info" /></span>)
                             : '—'}
                         </div>
                       </td>
                       <td>
                         {studentFees.length ? (
-                          <div style={{ display: 'grid', gap: 4, minWidth: 95 }}>
+                          <div className="assigned-stack">
                             {studentFees.map(fee => (
                               <div
                                 key={fee.id}
+                                className="assigned-balance"
+                                title={`${fee.course_name || 'Course'}: ${fmt(fee.balance)}`}
                                 style={{
                                   fontSize: 13,
                                   fontWeight: 800,
@@ -2522,7 +2556,7 @@ export function CounselorAssignedStudents() {
                       </td>
                       <td>
                         {studentFees.length ? (
-                          <div style={{ display: 'grid', gap: 6, minWidth: 160 }}>
+                          <div className="assigned-stack">
                             {studentFees.map(fee => (
                               <button
                                 key={fee.id}
@@ -2542,7 +2576,7 @@ export function CounselorAssignedStudents() {
                         )}
                       </td>
                       <td>
-                        <div style={{ display: 'grid', gap: 6, minWidth: 130 }}>
+                        <div className="assigned-stack">
                           {(x.enrolled_courses?.filter(course => course.batches?.length) || [{ course_name: x.course, batches: x.assigned_batch ? [x.assigned_batch] : [] }]).map(course => (
                             <button
                               key={course.course_id || course.course_name}
@@ -2553,7 +2587,7 @@ export function CounselorAssignedStudents() {
                               style={completingId === x.id ? { opacity: 0.65, cursor: 'not-allowed' } : undefined}
                             >
                               <i className={`fas ${completingId === x.id ? 'fa-spinner fa-spin' : 'fa-check-circle'}`} />
-                              {completingId === x.id ? 'Moving...' : `Complete ${course.course_name}`}
+                              {completingId === x.id ? 'Moving...' : 'Complete'}
                             </button>
                           ))}
                         </div>
@@ -2614,13 +2648,13 @@ export function CounselorAssignedStudents() {
               {/* Fee Summary */}
               <div style={{ background: T.white, borderRadius: 12, padding: '14px 16px', marginBottom: 20, border: `1px solid ${T.border}` }}>
                 <div style={{ fontSize: 12, color: T.slate, marginBottom: 8 }}>
-                  <i className="fas fa-layer-group" style={{ marginRight: 6 }} />{feeData.batch_number}
+                  <i className="fas fa-layer-group" style={{ marginRight: 6 }} />{feeData.batch_code || 'Batch code not set'}
                   <span style={{ marginLeft: 12 }}><i className="fas fa-book" style={{ marginRight: 6 }} />{feeData.course_name}</span>
                 </div>
                 <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
                   {[
-                    ['Total', fmt(feeData.total_fee), T.navy],
-                    ['Paid', fmt(feeData.amount_paid), T.sage],
+                    ['Payable Fee', fmt(feeData.payable_fee ?? Math.max(Number(feeData.total_fee || 0) - Number(feeData.registration_amount || 0), 0)), T.navy],
+                    ['Total Paid', fmt(feeData.amount_paid), T.sage],
                     ['Pending', fmt(feeData.pending_amount), T.amber],
                     ['Balance', fmt(feeData.balance), T.rose],
                   ].map(([l, v, c]) => (
@@ -2630,6 +2664,7 @@ export function CounselorAssignedStudents() {
                     </div>
                   ))}
                 </div>
+                {Number(feeData.registration_amount) > 0 && <div style={{ marginTop: 8, fontSize: 11, color: T.slate }}>Registration: {fmt(feeData.registration_amount)} (included in Total Paid)</div>}
                 {feeData.is_fully_paid && (
                   <div style={{ marginTop: 10, textAlign: 'center', color: T.sage, fontWeight: 600, fontSize: 13 }}>
                     <i className="fas fa-check-circle" style={{ marginRight: 6 }} />Fully Paid
@@ -2650,15 +2685,26 @@ export function CounselorAssignedStudents() {
                   </div>
 
                   {feeData.payment_plan !== 'legacy' && <div style={{ display: 'grid', gap: 8, marginBottom: 14 }}>
-                    {(feeData.installments || []).map(inst => <label key={inst.number} style={{ display: 'flex', gap: 10, alignItems: 'center', opacity: inst.number === feeData.next_installment ? 1 : 0.55 }}>
-                      <input type="checkbox" checked={payForm.installment_number === inst.number} disabled={inst.number !== feeData.next_installment}
-                        onChange={e => setPayForm(p => ({ ...p, installment_number: e.target.checked ? inst.number : null, amount: e.target.checked ? String(inst.amount) : '' }))} />
-                      {feeData.payment_plan === 'full' ? 'Full payment' : `Installment ${inst.number}`} · ₹{Number(inst.amount).toLocaleString('en-IN')} · {inst.due_date || 'Due date not set'} · {inst.status}
-                    </label>)}
-                    {payForm.installment_number === 3 && <label>Installment 3 due date
-                      <input className="counselor-input" type="date" min={new Date().toLocaleDateString('en-CA')} value={payForm.installment_3_due_date}
-                        onChange={e => setPayForm(p => ({ ...p, installment_3_due_date: e.target.value }))} />
-                    </label>}
+                    {(feeData.installments || []).map(inst => {
+                      const dueDate = inst.due_date
+                      const validDueDate = Boolean(dueDate && (!inst.min_due_date || dueDate >= inst.min_due_date))
+                      return <div key={inst.number} style={{ display: 'flex', gap: 8, alignItems: 'center', opacity: inst.number === feeData.next_installment ? 1 : 0.55 }}>
+                        <label style={{ display: 'flex', gap: 10, alignItems: 'center', flex: 1, minWidth: 0 }}>
+                          <input type="checkbox" checked={payForm.installment_number === inst.number && validDueDate} disabled={inst.number !== feeData.next_installment}
+                            title={!validDueDate ? 'Choose a valid due date first' : undefined}
+                            onChange={e => {
+                              if (e.target.checked && !validDueDate) {
+                                toast.error(dueDate ? 'Kindly set a date after the previous payment.' : 'Kindly set due date before ticking the checkbox.', { position: 'top-right' })
+                                return
+                              }
+                              setPayForm(p => ({ ...p, installment_number: e.target.checked ? inst.number : null, amount: e.target.checked ? String(inst.amount) : '' }))
+                            }} />
+                          <span>{feeData.payment_plan === 'full' ? 'Full payment' : `Installment ${inst.number}`} · ₹{Number(inst.amount).toLocaleString('en-IN')} · {dueDate ? new Date(dueDate).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC' }) : 'Due date not set'} · {inst.status}</span>
+                        </label>
+                        <InstallmentDueDatePicker number={inst.number} value={dueDate || ''} minDate={inst.min_due_date} disabled={inst.number !== feeData.next_installment}
+                          onConfirm={date => saveInstallmentDueDate(feeData, inst.number, date)} />
+                      </div>
+                    })}
                   </div>}
 
                   <div style={{ marginBottom: 14 }}>

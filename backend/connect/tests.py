@@ -793,14 +793,17 @@ class StudentPushNotificationTests(TestCase):
 
     @patch('connect.api_views.queue_all_public_push')
     @patch('connect.api_views._push_enrolled_students')
-    def test_admin_csv_publication_waits_for_daily_challenge_push(self, enrolled_push, public_push):
+    def test_retired_manual_publication_does_not_send_challenge_push(self, enrolled_push, public_push):
         from .models import Quiz
 
         admin = User.objects.create_superuser(username='publish-admin', password='secret')
         quiz = Quiz.objects.create(title='Aptitude skills', quiz_scope='admin_global', audience='both')
         self.client.force_authenticate(user=admin)
         result = self.client.patch(f'/api/quiz/{quiz.pk}/toggle-publish/', {}, format='json')
-        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.status_code, 400)
+        self.assertIn('manual publishing are no longer used', result.data['error'])
+        quiz.refresh_from_db()
+        self.assertFalse(quiz.is_published)
         enrolled_push.assert_not_called()
         public_push.assert_not_called()
 
@@ -2650,6 +2653,8 @@ class ParallelCourseWorkflowTests(TransactionTestCase):
                     student=self.student, batch=self.batch_one, total_fee=1000,
                     amount_paid=0, balance=1000, payment_plan='installments',
                     installment_1_amount=500, installment_2_amount=500,
+                    installment_1_due_date=timezone.localdate(),
+                    installment_2_due_date=timezone.localdate() + timedelta(days=1),
                 )
                 url = f'/api/fees/{fee.pk}/request/'
                 self.assertEqual(self.client.post(url, {'amount': '1001', 'payment_mode': 'cash', 'installment_number': 1}, format='json').status_code, 400)
@@ -2663,6 +2668,146 @@ class ParallelCourseWorkflowTests(TransactionTestCase):
                 row = next(item for item in result if item['id'] == fee.pk)
                 self.assertEqual(row['installments'][1]['amount'], float(remaining))
                 self.assertEqual(row['next_installment'], 2 if remaining != '0' else None)
+
+    @patch('connect.api_views.send_email_async')
+    @patch('connect.api_views.queue_student_push')
+    @patch('connect.api_views._queue_user_notification')
+    @patch('connect.api_views._fee_bill_pdf_attachment', return_value={})
+    @patch('connect.api_views._create_fee_bill_url', return_value='')
+    def test_four_installment_approval_and_final_settlement(self, *mocks):
+        from decimal import Decimal
+        from .models import FeePaymentRequest
+        self.trainer_one.designation = 'counselor'
+        self.trainer_one.save(update_fields=['designation'])
+        admin = User.objects.create_user('four-payment-admin', is_staff=True)
+        fee = FeePayment.objects.create(
+            student=self.student, batch=self.batch_one, total_fee=30000,
+            registration_amount=3000, amount_paid=3000, balance=27000,
+            payment_plan='installments', installment_1_amount=9000,
+            installment_2_amount=9000, installment_3_amount=9000,
+            **{f'installment_{n}_due_date': timezone.localdate() for n in (1, 2, 3)},
+        )
+        url = f'/api/fees/{fee.pk}/request/'
+        self.client.force_authenticate(user=self.trainer_one_user)
+        fee.installment_1_due_date = None
+        fee.save(update_fields=['installment_1_due_date'])
+        missing_date = self.client.post(url, {'amount': 5000, 'payment_mode': 'cash', 'installment_number': 1}, format='json')
+        self.assertEqual(missing_date.status_code, 400)
+        self.assertFalse(FeePaymentRequest.objects.filter(fee_payment=fee).exists())
+        for number, expected, paid in [(1, 9000, 5000), (2, 13000, 12000), (3, 10000, 9000), (4, 1000, 1000)]:
+            self.client.force_authenticate(user=self.trainer_one_user)
+            row = next(r for r in self.client.get('/api/fees/').data['results'] if r['id'] == fee.pk)
+            self.assertEqual(row['next_installment'], number)
+            self.assertEqual(row['installments'][number - 1]['amount'], expected)
+            chosen_due = timezone.localdate() + timedelta(days=-2 if number == 1 else number + 3)
+            due_field = f'installment_{number}_due_date'
+            if number > 1:
+                self.assertIsNotNone(row['installments'][number - 1]['min_due_date'])
+                too_early = self.client.post(url, {'amount': paid, 'payment_mode': 'cash', 'installment_number': number, due_field: str(timezone.localdate())}, format='json')
+                self.assertEqual(too_early.status_code, 400)
+            invalid = self.client.post(url, {'amount': paid, 'payment_mode': 'cash', 'installment_number': number, due_field: '2027-02-31'}, format='json')
+            self.assertEqual(invalid.status_code, 400)
+            if number == 4:
+                self.assertEqual(self.client.post(url, {'amount': 1000, 'payment_mode': 'cash', 'installment_number': 4}, format='json').status_code, 400)
+                self.assertEqual(self.client.post(url, {'amount': 999, 'payment_mode': 'cash', 'installment_number': 4, 'installment_4_due_date': str(timezone.localdate())}, format='json').status_code, 400)
+            result = self.client.post(url, {'amount': paid, 'payment_mode': 'cash', 'installment_number': number, due_field: str(chosen_due)}, format='json')
+            self.assertEqual(result.status_code, 200, result.data)
+            fee.refresh_from_db()
+            self.assertEqual(getattr(fee, due_field), chosen_due)
+            next_result = self.client.post(url, {'amount': 1, 'payment_mode': 'cash', 'installment_number': number + 1}, format='json')
+            self.assertEqual(next_result.status_code, 400)
+            request_id = result.data['request_id']
+            self.client.force_authenticate(user=admin)
+            review = f'/api/fees/payment-requests/{request_id}/process/'
+            self.assertEqual(self.client.post(review, {'action': 'approve'}, format='json').status_code, 200)
+            self.assertEqual(self.client.post(review, {'action': 'approve'}, format='json').status_code, 400)
+        fee.refresh_from_db()
+        self.assertEqual(fee.amount_paid, Decimal('30000'))
+        self.assertEqual(fee.balance, 0)
+        self.assertTrue(fee.is_fully_paid)
+        self.assertEqual(fee.installment_4_due_date, timezone.localdate() + timedelta(days=7))
+        self.assertEqual(FeePaymentRequest.objects.filter(fee_payment=fee, status='approved').count(), 4)
+        self.client.force_authenticate(user=self.trainer_one_user)
+        self.assertEqual(self.client.post(url, {'amount': 1, 'payment_mode': 'cash', 'installment_number': 5}, format='json').status_code, 400)
+
+    @patch('connect.api_views.send_email_async')
+    @patch('connect.api_views._queue_user_notification')
+    def test_custom_three_amounts_propagate_from_enrollment_to_fee_management(self, *mocks):
+        from .api_views import _sync_student_course_enrollments
+        from .serializers import StudentSerializer
+        self.trainer_one.designation = 'counselor'
+        self.trainer_one.save(update_fields=['designation'])
+        self.client.force_authenticate(user=self.trainer_one_user)
+        self.batch_one.batch_code = '10AM-SEP-TEST-TRAINER'
+        self.batch_one.save(update_fields=['batch_code'])
+        due = str(timezone.localdate())
+        _sync_student_course_enrollments(self.student, [self.course.pk], self.trainer_one_user, fee_overrides={str(self.course.pk): {
+            'course_fee': '31900', 'eligible_discount': '900', 'registration_amount': '954',
+            'payment_plan': 'installments', 'installment_1_amount': '12000',
+            'installment_2_amount': '9000', 'installment_3_amount': '9046',
+            **{f'installment_{n}_due_date': due for n in (1, 2, 3)},
+        }})
+        response = self.client.post(f'/api/students/{self.student.student_id}/assign-staff/', {'batch_ids': [self.batch_one.pk]}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        fee = FeePayment.objects.get(student=self.student, batch=self.batch_one)
+        self.assertEqual(fee.installment_3_amount, 9046)
+        self.assertEqual(str(fee.installment_3_due_date), due)
+        self.assertEqual(fee.amount_paid, 954)
+        self.assertEqual(fee.balance, 30046)
+        row = next(row for row in self.client.get('/api/fees/').data['results'] if row['id'] == fee.pk)
+        self.assertEqual(row['batch_code'], '10AM-SEP-TEST-TRAINER')
+        self.assertEqual(row['total_fee'], 31000)
+        self.assertEqual(row['payable_fee'], 30046)
+        self.assertEqual(row['amount_paid'], 954)
+        self.assertEqual(row['balance'], 30046)
+        self.assertEqual([row['installments'][i]['amount'] for i in range(4)], [12000, 9000, 9046, 0])
+        self.assertEqual(StudentSerializer(self.student).data['enrolled_courses'][0]['installment_3_amount'], 9046)
+
+    def test_due_date_saves_before_payment_and_survives_reopening(self):
+        from decimal import Decimal
+        from .models import FeePaymentRequest
+        self.trainer_one.designation = 'counselor'
+        self.trainer_one.save(update_fields=['designation'])
+        self.client.force_authenticate(user=self.trainer_one_user)
+        fee = FeePayment.objects.create(
+            student=self.student, batch=self.batch_one, total_fee=30000, amount_paid=0, balance=30000,
+            payment_plan='installments', installment_1_amount=10000, installment_2_amount=10000, installment_3_amount=10000,
+        )
+        url = f'/api/fees/{fee.pk}/installments/1/due-date/'
+        due = timezone.localdate() - timedelta(days=2)
+        self.assertEqual(self.client.patch(url, {'due_date': str(due)}, format='json').status_code, 200)
+        fee.refresh_from_db()
+        self.assertEqual(fee.installment_1_due_date, due)
+        self.assertEqual((fee.total_fee, fee.amount_paid, fee.balance), (Decimal('30000'), Decimal('0'), Decimal('30000')))
+        self.assertFalse(FeePaymentRequest.objects.filter(fee_payment=fee).exists())
+        self.assertFalse(FeeTransaction.objects.filter(fee_payment=fee).exists())
+        reopened = APIClient()
+        reopened.force_authenticate(user=self.trainer_one_user)
+        row = next(record for record in reopened.get('/api/fees/').json()['results'] if record['id'] == fee.pk)
+        self.assertEqual(row['installments'][0]['due_date'], str(due))
+        self.assertEqual(self.client.patch(url, {'due_date': 'invalid'}, format='json').status_code, 400)
+        second_url = f'/api/fees/{fee.pk}/installments/2/due-date/'
+        self.assertEqual(self.client.patch(second_url, {'due_date': str(due)}, format='json').status_code, 409)
+        request = FeePaymentRequest.objects.create(student=self.student, fee_payment=fee, amount=10000, installment_number=1, status='pending')
+        self.assertEqual(self.client.patch(url, {'due_date': str(timezone.localdate())}, format='json').status_code, 409)
+        request.status = 'approved'
+        request.reviewed_at = timezone.now()
+        request.save()
+        fee.amount_paid = 10000
+        fee.save()
+        self.assertEqual(self.client.patch(second_url, {'due_date': str(timezone.localdate())}, format='json').status_code, 400)
+        next_due = timezone.localdate() + timedelta(days=1)
+        self.assertEqual(self.client.patch(second_url, {'due_date': str(next_due)}, format='json').status_code, 200)
+        self.assertEqual(self.client.patch(url, {'due_date': str(next_due)}, format='json').status_code, 409)
+        fee.refresh_from_db()
+        self.assertEqual(fee.installment_1_due_date, due)
+        self.assertEqual(fee.installment_2_due_date, next_due)
+        self.client.force_authenticate(user=self.trainer_two_user)
+        self.assertEqual(self.client.patch(second_url, {'due_date': str(next_due)}, format='json').status_code, 403)
+        self.client.force_authenticate(user=self.trainer_one_user)
+        self.student.branch = 'hopes'
+        self.student.save(update_fields=['branch'])
+        self.assertEqual(self.client.patch(second_url, {'due_date': str(next_due)}, format='json').status_code, 404)
 
     def test_student_serializer_includes_saved_fee_plan(self):
         from .serializers import StudentSerializer
@@ -2731,6 +2876,84 @@ class ParallelCourseWorkflowTests(TransactionTestCase):
         future_start, future_end = _two_day_window(future_date, assigned_at)
         self.assertEqual(timezone.localtime(future_start).date(), future_date)
         self.assertEqual(future_end - future_start, timedelta(hours=48))
+
+    @patch('connect.api_views._push_batch_students')
+    def test_modern_and_legacy_assessments_keep_full_48_hour_availability(self, push):
+        assigned_at = timezone.now().replace(hour=18, minute=37, second=0, microsecond=0)
+        day = timezone.localtime(assigned_at).date().isoformat()
+        for modern in (True, False):
+            with self.subTest(modern=modern):
+                test = QuizTest.objects.create(title=f'48-hour test {modern}', test_type='technical', created_by=self.trainer_one)
+                quiz = Quiz.objects.create(title=f'48-hour quiz {modern}', quiz_scope='staff_batch', created_by=self.trainer_one)
+                QuizQuestion.objects.create(quiz=quiz, question_number=1, question_text='Choose A', option_a='A', option_b='B', correct_answer='A')
+                schedule = {'test_date': day, **({'duration_minutes': 25} if modern else {'start_time': '09:00', 'end_time': '10:00'})}
+                payload = {'batch_ids': [self.batch_one.pk], 'batch_schedules': {str(self.batch_one.pk): schedule}}
+                self.client.force_authenticate(user=self.trainer_one_user)
+                with patch('connect.api_views.timezone.now', return_value=assigned_at):
+                    self.assertEqual(self.client.post('/api/assigned-tests/', {**payload, 'test': test.pk}, format='json').status_code, 200)
+                    self.assertEqual(self.client.post(f'/api/quiz/{quiz.pk}/assign/', payload, format='json').status_code, 200)
+                assignment = AssignedTest.objects.get(test=test, batch=self.batch_one)
+                quiz.refresh_from_db()
+                self.assertEqual(assignment.assigned_date, assigned_at)
+                self.assertEqual(quiz.batch_schedules[str(self.batch_one.pk)]['assigned_at'], assigned_at.isoformat())
+                self.client.force_authenticate(user=self.student_user)
+                for elapsed, test_status, quiz_status in [(timedelta(seconds=1), 'Active', 'available'), (timedelta(hours=47, minutes=59, seconds=59), 'Active', 'available'), (timedelta(hours=48), 'Expired', 'expired')]:
+                    with patch('connect.api_views.timezone.now', return_value=assigned_at + elapsed):
+                        test_row = next(row for row in self.client.get('/api/student-tests/').data if row['test_id'] == test.pk)
+                        quiz_row = next(row for row in self.client.get('/api/quiz/student/').data['results'] if row['id'] == quiz.pk)
+                        self.assertEqual(test_row['status'], test_status)
+                        self.assertEqual(quiz_row['status'], quiz_status)
+                        self.assertEqual(test_row['expires_at'], assigned_at + timedelta(hours=48))
+                        self.assertEqual(quiz_row['batch_schedules'][str(self.batch_one.pk)]['expires_at'], assigned_at + timedelta(hours=48))
+                        if modern:
+                            for kind, item in [('test', test), ('quiz', quiz)]:
+                                response = self.client.post(f'/api/assessments/{kind}/{item.pk}/start/')
+                                # An existing attempt timer can expire before availability, but a fresh clock cannot.
+                                if elapsed < timedelta(minutes=25):
+                                    self.assertEqual(response.status_code, 200, response.data)
+                                if elapsed >= timedelta(hours=48):
+                                    self.assertEqual(response.status_code, 400)
+                        if elapsed >= timedelta(hours=48):
+                            self.assertEqual(self.client.post(f'/api/tests/{test.pk}/take/', {'answers': {}}, format='json').status_code, 400)
+                            self.assertEqual(self.client.post(f'/api/quiz/{quiz.pk}/take/', {'answers': {}}, format='json').status_code, 400)
+
+    def test_legacy_assessments_can_be_submitted_after_original_short_window(self):
+        assigned_at = timezone.now() - timedelta(hours=47, minutes=59)
+        day = timezone.localtime(assigned_at).date()
+        test = QuizTest.objects.create(title='Legacy technical', test_type='technical', created_by=self.trainer_one)
+        assignment = AssignedTest.objects.create(test=test, batch=self.batch_one, test_date=day,
+                                                 start_time='09:00', end_time='10:00')
+        AssignedTest.objects.filter(pk=assignment.pk).update(assigned_date=assigned_at)
+        quiz = Quiz.objects.create(title='Legacy staff quiz', quiz_scope='staff_batch', created_by=self.trainer_one,
+                                  is_published=True, batch_schedules={str(self.batch_one.pk): {
+                                      'test_date': day.isoformat(), 'start_time': '09:00', 'end_time': '10:00',
+                                      'assigned_at': assigned_at.isoformat()}})
+        quiz.assigned_batches.add(self.batch_one)
+        QuizQuestion.objects.create(quiz=quiz, question_number=1, question_text='Choose A', option_a='A', option_b='B', correct_answer='A')
+        self.client.force_authenticate(user=self.student_user)
+        with tempfile.TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            response = self.client.post(f'/api/tests/{test.pk}/take/', {'submission_file': SimpleUploadedFile('answer.txt', b'Answer')}, format='multipart')
+            self.assertEqual(response.status_code, 201, response.data)
+        response = self.client.post(f'/api/quiz/{quiz.pk}/take/', {'answers': {}}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+
+    @patch('connect.api_views._push_batch_students')
+    def test_reopening_unchanged_assignment_does_not_extend_48_hour_expiry(self, push):
+        original = timezone.now() - timedelta(hours=10)
+        day = timezone.localdate().isoformat()
+        test = QuizTest.objects.create(title='Stable assignment', created_by=self.trainer_one)
+        quiz = Quiz.objects.create(title='Stable quiz', quiz_scope='staff_batch', created_by=self.trainer_one)
+        QuizQuestion.objects.create(quiz=quiz, question_number=1, question_text='Choose A', option_a='A', option_b='B', correct_answer='A')
+        payload = {'batch_ids': [self.batch_one.pk], 'batch_schedules': {str(self.batch_one.pk): {'test_date': day, 'duration_minutes': 25}}}
+        self.client.force_authenticate(user=self.trainer_one_user)
+        with patch('connect.api_views.timezone.now', return_value=original):
+            self.client.post('/api/assigned-tests/', {**payload, 'test': test.pk}, format='json')
+            self.client.post(f'/api/quiz/{quiz.pk}/assign/', payload, format='json')
+        self.assertEqual(self.client.post('/api/assigned-tests/', {**payload, 'test': test.pk}, format='json').status_code, 200)
+        self.assertEqual(self.client.post(f'/api/quiz/{quiz.pk}/assign/', payload, format='json').status_code, 200)
+        quiz.refresh_from_db()
+        self.assertEqual(AssignedTest.objects.get(test=test).assigned_date, original)
+        self.assertEqual(quiz.batch_schedules[str(self.batch_one.pk)]['assigned_at'], original.isoformat())
 
     def test_logsheet_sync_keeps_completed_session_identity(self):
         from connect.api_views import sync_missing_sessions_from_logsheet
@@ -3417,6 +3640,94 @@ class StudentCompletionReportTests(TestCase):
         self.fee = FeePayment.objects.create(student=self.student, batch=self.batch, total_fee=1200, amount_paid=700, balance=500)
         FeeTransaction.objects.create(fee_payment=self.fee, amount=300, payment_mode='upi', notes='First installment')
         FeeTransaction.objects.create(fee_payment=self.fee, amount=400, payment_mode='cash', notes='Second installment')
+
+    def test_completion_fee_report_includes_registration_discount_schedule_and_dates(self):
+        from decimal import Decimal
+        from datetime import datetime
+        from io import BytesIO
+        from PyPDF2 import PdfReader
+        from .api_views import _completion_report_payload
+        from .models import FeePaymentRequest
+        created = timezone.make_aware(datetime(2026, 5, 1, 12))
+        Students.objects.filter(pk=self.student.pk).update(created_at=created)
+        self.student.refresh_from_db()
+        enrollment = StudentCourseEnrollment.objects.create(
+            student=self.student, course=self.batch.course_name,
+            course_fee=1500, eligible_discount=300, actual_fee=1200,
+        )
+        StudentBatchEnrollment.objects.create(student=self.student, batch=self.batch, course_enrollment=enrollment)
+        self.fee.registration_amount = Decimal('100')
+        self.fee.payment_plan = 'installments'
+        self.fee.installment_1_amount = Decimal('400')
+        self.fee.installment_2_amount = Decimal('400')
+        self.fee.installment_3_amount = Decimal('300')
+        for number in (1, 2, 3):
+            setattr(self.fee, f'installment_{number}_due_date', date(2026, 5, number + 1))
+        self.fee.save()
+        FeePaymentRequest.objects.create(
+            student=self.student, fee_payment=self.fee, amount=600, installment_number=1,
+            status='approved', reviewed_at=timezone.make_aware(datetime(2026, 5, 3, 12)),
+        )
+        report = _completion_report_payload(self.completed, snapshot=False)
+        record = report['fees']['records'][0]
+        self.assertEqual(record['discount_amount'], 300)
+        self.assertEqual(record['course_fee'], 1500)
+        self.assertEqual(record['registration_amount'], 100)
+        self.assertEqual(record['registration_date'], '01/05/2026')
+        self.assertEqual(record['payment_plan_label'], 'Installments')
+        self.assertEqual(record['schedule'][0]['due_date'], '02/05/2026')
+        self.assertEqual(record['schedule'][0]['payment_dates'], ['03/05/2026'])
+        self.assertEqual(record['schedule'][0]['paid_amount'], 600)
+        self.assertEqual(record['schedule'][3]['status'], 'reserved')
+        self.assertEqual(len(record['transactions']), 2)
+        self.client.force_authenticate(user=self.student_user)
+        response = self.client.get(f'/api/student/completion-report/download/?report_id={self.completed.pk}')
+        self.assertEqual(response.status_code, 200)
+        content = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(response.content)).pages)
+        for text in ('Discount Amount', 'Registration Fee', '01/05/2026', 'Payment date', 'Amount paid', 'Notes'):
+            self.assertIn(text.casefold(), content.casefold())
+        self.assertNotIn('Scheduled', content)
+        self.assertNotIn('Payment recorded', content)
+
+    def test_old_completion_snapshot_gains_fee_details_without_rewriting_history(self):
+        from copy import deepcopy
+        from .api_views import _completion_report_payload
+        saved = {'sessions': [{'title': 'Frozen lesson'}], 'fees': {'amount_paid': 123, 'payment_history': []}}
+        self.completed.report_snapshot = deepcopy(saved)
+        self.completed.save(update_fields=['report_snapshot'])
+        report = _completion_report_payload(self.completed)
+        self.assertEqual(report['sessions'], saved['sessions'])
+        self.assertEqual(report['fees']['amount_paid'], 123)
+        self.assertEqual(len(report['fees']['records']), 1)
+        self.completed.refresh_from_db()
+        self.assertEqual(self.completed.report_snapshot, saved)
+
+    def test_fee_report_does_not_invent_missing_legacy_discount_or_payment_date(self):
+        from .api_views import _completion_report_payload
+        self.fee.amount_paid = 800
+        self.fee.save()
+        report = _completion_report_payload(self.completed, snapshot=False)
+        record = report['fees']['records'][0]
+        self.assertIsNone(record['discount_amount'])
+        self.assertIsNone(record['course_fee'])
+        legacy = next(payment for payment in report['fees']['payment_history'] if payment['payment_mode'] == 'Recorded Payment')
+        self.assertEqual(legacy['paid_at'], '')
+
+    def test_missing_historical_batch_does_not_use_other_fee_records(self):
+        from .completion_fees import completion_fee_records
+        self.completed.batch_number = 'REMOVED-BATCH'
+        self.assertEqual(completion_fee_records(self.student, completed=self.completed), [])
+
+    def test_full_payment_report_lists_one_due_date(self):
+        from .completion_fees import completion_fee_records
+        self.fee.payment_plan = 'full'
+        self.fee.installment_1_amount = 1200
+        self.fee.installment_1_due_date = date(2026, 6, 1)
+        self.fee.save()
+        record = completion_fee_records(self.student, self.batch)[0]
+        self.assertEqual(record['payment_plan_label'], 'Full payment')
+        self.assertEqual(len(record['schedule']), 1)
+        self.assertEqual(record['schedule'][0]['due_date'], '01/06/2026')
 
     @patch('connect.api_views.queue_student_push')
     def test_certificate_publish_notifies_owner_once(self, push):

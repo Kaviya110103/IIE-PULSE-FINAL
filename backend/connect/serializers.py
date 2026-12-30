@@ -411,6 +411,8 @@ class StudentSerializer(serializers.ModelSerializer):
                 'installment_2_amount': enrollment.installment_2_amount,
                 'installment_2_due_date': enrollment.installment_2_due_date,
                 'installment_3_due_date': enrollment.installment_3_due_date,
+                'installment_3_amount': enrollment.installment_3_amount,
+                'installment_4_due_date': enrollment.installment_4_due_date,
                 'batches': batches,
             })
         setattr(obj, cache_name, enrollments)
@@ -1060,10 +1062,7 @@ class QuizSerializer(serializers.ModelSerializer):
                 'batch_number': batch.batch_number,
                 'batch_code': batch.batch_code,
                 'display_name': batch.batch_code or batch.batch_number,
-                # Quiz assignments historically use a direct M2M relation.
-                # updated_at is therefore the best compatible assignment time
-                # for existing and newly assigned quizzes.
-                'assigned_at': obj.updated_at,
+                'assigned_at': (obj.batch_schedules or {}).get(str(batch.id), {}).get('assigned_at') or obj.updated_at,
             }
             for batch in batches
         ]

@@ -242,6 +242,19 @@ export function AdminStyles() {
       .admin-table tr:hover td {
         background: rgba(244,169,64,.04);
       }
+      .admin-fees-page table.admin-table.admin-fee-table { width: 100%; min-width: 1000px; table-layout: fixed; }
+      .admin-fees-page .admin-fee-table th { padding: 10px 8px; letter-spacing: 0; font-size: 10px; }
+      .admin-fees-page .admin-fee-table td { padding: 9px 8px; vertical-align: middle; font-size: 12px; min-width: 0; }
+      .admin-fees-page .fee-clip { display: block; width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .admin-fees-page .fee-clip[title] { cursor: help; }
+      .admin-fees-page .admin-fee-table .admin-person-cell { gap: 7px; min-width: 0; }
+      .admin-fees-page .admin-fee-table .admin-person-cell > :first-child { flex-shrink: 0; }
+      .admin-fees-page .admin-fee-table .admin-person-cell > :last-child { min-width: 0; }
+      .admin-fees-page .admin-fee-table .admin-btn { font-size: 11px; padding: 5px 8px; height: 28px; gap: 4px; }
+      .admin-fees-page .admin-fee-table .fee-money { text-align: right; font-variant-numeric: tabular-nums; }
+      .admin-fees-page .admin-fee-table .fee-review-action { width: 28px; padding: 0; justify-content: center; }
+      .admin-fees-page .fee-status { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      .admin-fees-page .fee-status > span { max-width: 100%; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
       .admin-btn {
         display: inline-flex;
@@ -5324,6 +5337,7 @@ function PaymentRequestsSection({ onRefresh }) {
   const [search, setSearch] = useState('')
   const [branchFilter, setBranchFilter] = useState('')
   const [processing, setProcessing] = useState(null)
+  const [undoTarget, setUndoTarget] = useState(null)
 
   const load = async () => {
     setLoading(true)
@@ -5342,6 +5356,7 @@ function PaymentRequestsSection({ onRefresh }) {
   useEffect(() => { load() }, [filter])
 
   const process = async (id, action) => {
+    if (processing) return
     setProcessing(id)
     try {
       // FIXED: Remove spaces from URL
@@ -5354,6 +5369,21 @@ function PaymentRequestsSection({ onRefresh }) {
     } finally {
       setProcessing(null)
     }
+  }
+
+  const undo = async () => {
+    if (!undoTarget || processing) return
+    const id = undoTarget.id
+    setProcessing(id)
+    try {
+      const { data } = await api.post(`/fees/payment-requests/${id}/undo/`)
+      setUndoTarget(null)
+      setRequests(previous => previous.filter(item => item.id !== id))
+      setFilter('pending')
+      onRefresh()
+      toast.success(data.message)
+    } catch (error) { toast.error(error.response?.data?.error || 'Could not undo this review.') }
+    finally { setProcessing(null) }
   }
 
   const fmt = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`
@@ -5384,6 +5414,7 @@ function PaymentRequestsSection({ onRefresh }) {
               key={s}
               className="admin-btn admin-btn-sm"
               onClick={() => setFilter(s)}
+              disabled={Boolean(processing)}
               style={{
                 background: filter === s ? T.amber : 'rgba(255,255,255,0.1)',
                 color: filter === s ? T.navy : 'white',
@@ -5409,20 +5440,23 @@ function PaymentRequestsSection({ onRefresh }) {
         <AdminEmpty msg={`No ${filter} payment requests`} icon="fa-bell-slash" />
       ) : (
         <div style={{ overflowX: 'auto' }}>
-          <table className="admin-table">
+          <table className="admin-table admin-fee-table">
+            <colgroup>
+              {[3, 18, 14, 9, 7, 9, 8, 9, 8, 8, 7].map((width, index) => <col key={index} style={{ width: `${width}%` }} />)}
+            </colgroup>
             <thead>
               <tr>
                 <th>#</th>
                 <th>Student</th>
                 <th>Course</th>
-                <th>Amount</th>
+                <th className="fee-money">Amount</th>
                 <th>Mode</th>
                 <th>Notes</th>
                 <th>Screenshot</th>
-                <th>Balance</th>
+                <th className="fee-money">Balance</th>
                 <th>Requested</th>
                 <th>Status</th>
-                {filter === 'pending' && <th>Actions</th>}
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -5431,20 +5465,20 @@ function PaymentRequestsSection({ onRefresh }) {
                   <td style={{ fontSize: 12, color: T.slate }}>{i + 1}</td>
                   <td>
                     <div className="admin-person-cell">
-                      <AdminAvatar name={r.student_name} size={34} />
+                      <AdminAvatar name={r.student_name} size={28} />
                       <div>
-                        <div style={{ fontWeight: 600, fontSize: 13 }}>{r.student_name}</div>
-                        <div style={{ fontSize: 11, color: T.slate }}>{r.student_id} · {r.branch}</div>
+                        <div className="fee-clip" title={r.student_name} style={{ fontWeight: 600, fontSize: 12 }}>{r.student_name}</div>
+                        <div className="fee-clip" title={`${r.student_id} · ${r.branch}`} style={{ fontSize: 10, color: T.slate }}>{r.student_id} · {r.branch}</div>
                       </div>
                     </div>
                   </td>
                   <td>
-                    <div style={{ fontSize: 13, fontWeight: 700 }}>{r.course_name}</div>
+                    <div className="fee-clip" title={r.course_name} style={{ fontSize: 12, fontWeight: 700 }}>{r.course_name}</div>
                   </td>
-                  <td style={{ fontWeight: 700, color: T.sage, fontSize: 13 }}>{fmt(r.amount)}</td>
-                  <td><AdminBadge text={r.payment_mode?.replace('_', ' ').toUpperCase()} variant="info" /></td>
-                  <td style={{ fontSize: 12, color: T.slate, maxWidth: 160 }}>
-                    {r.notes && r.notes.trim() !== '' ? r.notes : (
+                  <td className="fee-money" style={{ fontWeight: 700, color: T.sage }}><span className="fee-clip" title={fmt(r.amount)}>{fmt(r.amount)}</span></td>
+                  <td><span className="fee-status" title={r.payment_mode?.replace('_', ' ').toUpperCase()}><AdminBadge text={r.payment_mode?.replace('_', ' ').toUpperCase()} variant="info" /></span></td>
+                  <td style={{ fontSize: 12, color: T.slate }}>
+                    {r.notes && r.notes.trim() !== '' ? <span className="fee-clip" title={r.notes}>{r.notes}</span> : (
                       <span style={{ color: T.slateLight, fontStyle: 'italic' }}>—</span>
                     )}
                   </td>
@@ -5454,47 +5488,59 @@ function PaymentRequestsSection({ onRefresh }) {
                       : <span style={{ color: T.slateLight, fontSize: 12 }}>No file</span>
                     }
                   </td>
-                  <td style={{ color: r.balance_after === 0 ? T.sage : T.rose, fontWeight: 600, fontSize: 13 }}>
-                    {fmt(r.balance_after)}
-                    {r.balance_after === 0 && <span style={{ fontSize: 10, marginLeft: 4 }}>✅</span>}
+                  <td className="fee-money" style={{ color: r.balance_after === 0 ? T.sage : T.rose, fontWeight: 600 }}>
+                    <span className="fee-clip" title={fmt(r.balance_after)}>{fmt(r.balance_after)}</span>
                   </td>
                   <td style={{ fontSize: 12, color: T.slate }}>
                     {r.requested_at ? new Date(r.requested_at).toLocaleDateString('en-IN') : '—'}
                   </td>
                   <td>
-                    <AdminBadge
+                    <span className="fee-status" title={r.status}><AdminBadge
                       text={r.status}
                       variant={r.status === 'approved' ? 'success' : r.status === 'rejected' ? 'danger' : 'warning'}
-                    />
+                    /></span>
                   </td>
-                  {filter === 'pending' && (
-                    <td>
+                  <td>
+                    {filter === 'pending' ? (
                       <div style={{ display: 'flex', gap: 6 }}>
                         <button
-                          className="admin-btn admin-btn-success admin-btn-sm"
+                          className="admin-btn admin-btn-success admin-btn-sm fee-review-action"
                           onClick={() => process(r.id, 'approve')}
-                          disabled={processing === r.id}
+                          title="Approve payment" aria-label="Approve payment"
+                          disabled={Boolean(processing)}
                         >
                           {processing === r.id
                             ? <i className="fas fa-spinner fa-spin" />
-                            : <><i className="fas fa-check" /> Approve</>}
+                            : <i className="fas fa-check" />}
                         </button>
                         <button
-                          className="admin-btn admin-btn-danger admin-btn-sm"
+                          className="admin-btn admin-btn-danger admin-btn-sm fee-review-action"
                           onClick={() => process(r.id, 'reject')}
-                          disabled={processing === r.id}
+                          title="Reject payment" aria-label="Reject payment"
+                          disabled={Boolean(processing)}
                         >
-                          <i className="fas fa-times" /> Reject
+                          <i className="fas fa-times" />
                         </button>
                       </div>
-                    </td>
-                  )}
+                    ) : <button type="button" className="admin-btn admin-btn-ghost admin-btn-sm" title={r.status === 'approved' ? 'Undo approval' : 'Undo rejection'}
+                      aria-label={`Undo ${r.status === 'approved' ? 'approval' : 'rejection'} for ${r.student_name}`} disabled={Boolean(processing)} onClick={() => setUndoTarget(r)}>
+                      <i className="fas fa-undo" aria-hidden="true" />Undo
+                    </button>}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
+      <AdminModal open={Boolean(undoTarget)} onClose={() => { if (!processing) setUndoTarget(null) }} title="Undo Payment Review" size="sm">
+        <p style={{ fontSize: 14, lineHeight: 1.6 }}>Move {undoTarget?.student_name}'s payment of {fmt(undoTarget?.amount)} back to Pending?</p>
+        {undoTarget?.status === 'approved' && <p style={{ fontSize: 12, lineHeight: 1.6, color: T.slate }}>This reverses the approved amount from the paid total. Previously downloaded bills are not changed.</p>}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <button type="button" className="admin-btn admin-btn-ghost" disabled={Boolean(processing)} onClick={() => setUndoTarget(null)}>Cancel</button>
+          <button type="button" className="admin-btn admin-btn-primary" disabled={Boolean(processing)} onClick={undo}>{processing ? 'Undoing...' : 'Undo Review'}</button>
+        </div>
+      </AdminModal>
     </div>
   )
 }
@@ -5610,7 +5656,7 @@ const downloadBill = async (feeId, studentName = 'Student') => {
   ]
 
   return (
-    <div className="admin-root admin-fade">
+    <div className="admin-root admin-fade admin-fees-page">
       <AdminStyles />
       <AdminPageHeader
         title="💰 Fee Management"
@@ -5664,15 +5710,18 @@ const downloadBill = async (feeId, studentName = 'Student') => {
               <AdminEmpty msg="No fee records found" icon="fa-rupee-sign" />
             ) : (
               <div style={{ overflowX: 'auto' }}>
-                <table className="admin-table">
+                <table className="admin-table admin-fee-table">
+                  <colgroup>
+                    {[3, 22, 20, 10, 10, 10, 9, 9, 7].map((width, index) => <col key={index} style={{ width: `${width}%` }} />)}
+                  </colgroup>
                   <thead>
                     <tr>
                       <th>#</th>
                       <th>Student</th>
                       <th>Course</th>
-                      <th>Total Fee</th>
-                      <th>Paid</th>
-                      <th>Balance</th>
+                      <th className="fee-money">Total Fee</th>
+                      <th className="fee-money">Paid</th>
+                      <th className="fee-money">Balance</th>
                       <th>Progress</th>
                       <th>Status</th>
                       <th>Actions</th>
@@ -5686,20 +5735,20 @@ const downloadBill = async (feeId, studentName = 'Student') => {
                           <td style={{ fontSize: 12, color: T.slate }}>{i + 1}</td>
                           <td>
                             <div className="admin-person-cell">
-                              <AdminAvatar name={f.student_name} size={34} />
+                              <AdminAvatar name={f.student_name} size={28} />
                               <div>
-                                <div style={{ fontWeight: 600, fontSize: 13 }}>{f.student_name}</div>
-                                <div style={{ fontSize: 11, color: T.slate }}>{f.student_id} · {f.branch}</div>
+                                <div className="fee-clip" title={f.student_name} style={{ fontWeight: 600, fontSize: 12 }}>{f.student_name}</div>
+                                <div className="fee-clip" title={`${f.student_id} · ${f.branch}`} style={{ fontSize: 10, color: T.slate }}>{f.student_id} · {f.branch}</div>
                               </div>
                             </div>
                           </td>
                           <td>
-                            <div style={{ fontWeight: 700, fontSize: 13 }}>{f.course_name}</div>
+                            <div className="fee-clip" title={f.course_name} style={{ fontWeight: 700, fontSize: 12 }}>{f.course_name}</div>
                           </td>
-                          <td style={{ fontWeight: 700, fontSize: 13 }}>{fmt(f.total_fee)}</td>
-                          <td style={{ color: T.sage, fontWeight: 600, fontSize: 13 }}>{fmt(f.amount_paid)}</td>
-                          <td style={{ color: f.balance > 0 ? T.rose : T.sage, fontWeight: 600, fontSize: 13 }}>{fmt(f.balance)}</td>
-                          <td style={{ minWidth: 120 }}>
+                          <td className="fee-money" style={{ fontWeight: 700 }}><span className="fee-clip" title={fmt(f.total_fee)}>{fmt(f.total_fee)}</span></td>
+                          <td className="fee-money" style={{ color: T.sage, fontWeight: 600 }}><span className="fee-clip" title={fmt(f.amount_paid)}>{fmt(f.amount_paid)}</span></td>
+                          <td className="fee-money" style={{ color: f.balance > 0 ? T.rose : T.sage, fontWeight: 600 }}><span className="fee-clip" title={fmt(f.balance)}>{fmt(f.balance)}</span></td>
+                          <td>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                               <div style={{ flex: 1, background: '#e9ecef', borderRadius: 4, height: 6, overflow: 'hidden' }}>
                                 <div style={{
@@ -5708,14 +5757,14 @@ const downloadBill = async (feeId, studentName = 'Student') => {
                                   borderRadius: 4
                                 }} />
                               </div>
-                              <span style={{ fontSize: 11, fontWeight: 600 }}>{paidPct}%</span>
+                              <span style={{ fontSize: 11, fontWeight: 600, flexShrink: 0 }}>{paidPct}%</span>
                             </div>
                           </td>
                           <td>
-                            <AdminBadge
+                            <span className="fee-status" title={f.is_fully_paid ? 'Fully Paid' : 'Pending'}><AdminBadge
                               text={f.is_fully_paid ? 'Fully Paid' : 'Pending'}
                               variant={f.is_fully_paid ? 'success' : 'danger'}
-                            />
+                            /></span>
                           </td>
                           <td>
                             <div style={{ display: 'flex', gap: 5 }}>

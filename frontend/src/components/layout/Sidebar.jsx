@@ -129,6 +129,7 @@ function AdminNav() {
       <NavGroup icon="fa-users" label="Batches">
         <SubLink to="/admin/batches" label="View Batches" />
       </NavGroup>
+      <NavItem to="/admin/hold-batches" icon="fa-pause-circle" label="Hold Batches" />
       <NavItem to="/admin/announcements" icon="fa-bullhorn" label="Announcements" />
       <NavGroup icon="fa-comments" label="Support">
         <SubLink to="/admin/staff-support" label="Mentor Support Request" />

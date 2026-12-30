@@ -7,6 +7,7 @@ import iieLogo from '../../assets/iie-offer-logo.png'
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf'
 import pdfWorker from 'pdfjs-dist/legacy/build/pdf.worker.min.js?url'
 import * as XLSX from 'xlsx'
+import CompletionFeeDetails from '../../components/CompletionFeeDetails'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker
 
@@ -3641,7 +3642,8 @@ export function StudentTests() {
                     <div style={{ display: 'grid', gap: 6, fontSize: 12, color: T.slate, marginBottom: 14 }}>
                       <span><i className="fas fa-graduation-cap" style={{ marginRight: 6 }} />{test.course_name || 'Course'}</span>
                       <span><i className="fas fa-user-tie" style={{ marginRight: 6 }} />{test.trainer || 'Trainer'}</span>
-                      <span><i className="far fa-calendar-alt" style={{ marginRight: 6 }} />{test.test_date || 'Date not set'} {test.start_time ? `- ${test.start_time}${test.end_time ? ` to ${test.end_time}` : ''}` : ''}</span>
+                      <span><i className="far fa-calendar-alt" style={{ marginRight: 6 }} />{test.available_from ? new Date(test.available_from).toLocaleString('en-IN') : test.test_date || 'Date not set'}</span>
+                      {test.expires_at && <span>Expires: {new Date(test.expires_at).toLocaleString('en-IN')}</span>}
                       <span><i className="far fa-clock" style={{ marginRight: 6 }} />{test.duration_minutes || 0} minutes</span>
                       {test.two_day_window && <small>This test is available for 48 hours from assignment or the selected date, whichever is later. Submit before your timer or the availability window ends.</small>}
                     </div>
@@ -4237,8 +4239,8 @@ export function StudentQuizList() {
                         <StudentBadge text={`Pass: ${q.passing_marks}%`} variant="default" />
                       </div>
                       {q.user_attempts > 0 && q.best_score && <div className="student-alert-info" style={{ marginBottom: 12, padding: '6px 12px' }}><i className="fas fa-star" /> Best Score: {q.best_score}%</div>}
-                      {(q.start_date || q.end_date) && <div style={{ fontSize: 12, marginBottom: 8 }}>{q.start_date ? new Date(q.start_date).toLocaleString('en-IN') : ''} {q.end_date ? `- ${new Date(q.end_date).toLocaleString('en-IN')}` : ''}</div>}
-                      {Object.entries(q.batch_schedules || {}).map(([id, schedule]) => <div key={id} style={{ fontSize: 12, marginBottom: 8 }}>{schedule.test_date} · {schedule.duration_minutes ? `${schedule.duration_minutes} minutes. Available for 48 hours from assignment or the selected date, whichever is later. Submit before your timer or the availability window ends.` : `${schedule.start_time} - ${schedule.end_time}`}</div>)}
+                      {q.expires_at && <div style={{ fontSize: 12, marginBottom: 8 }}>Expires: {new Date(q.expires_at).toLocaleString('en-IN')}</div>}
+                      {Object.entries(q.batch_schedules || {}).map(([id, schedule]) => <div key={id} style={{ fontSize: 12, marginBottom: 8 }}>{schedule.test_date}{schedule.expires_at ? ` · Expires: ${new Date(schedule.expires_at).toLocaleString('en-IN')}` : ''}</div>)}
                       <button className="student-btn student-btn-primary" style={{ width: 'auto', padding: '8px 13px' }} disabled={q.status === 'upcoming' || q.status === 'expired'} onClick={() => setActiveQuiz(q)}>{q.status === 'upcoming' ? 'Upcoming' : q.status === 'expired' ? 'Expired' : q.user_attempts > 0 ? '🔄 Retake Quiz' : '▶️ Start Quiz'}</button>
                     </div>
                   </div>
@@ -5138,7 +5140,7 @@ export function StudentCompletionReport() {
         <div className="student-card"><StudentSectionHeader title="Test / Assessment Report" count={tests.length} actions={mentorCounts('tests_assigned').length ? <span style={{ color: T.navy, fontSize: 14, fontWeight: 700 }}>Mentors: {mentorCounts('tests_assigned').join(' | ')}</span> : null} /><div style={{ overflowX: 'auto' }}><table className="student-table"><thead><tr><th>Test</th><th>Score</th><th>Result</th><th>Date</th></tr></thead><tbody>{tests.length ? tests.map((item, index) => <tr key={`${item.title}-${index}`}><td>{item.title}</td><td>{item.score}/{item.total_marks}</td><td>{item.percentage}%</td><td>{item.submitted_at}</td></tr>) : <tr><td colSpan="4" style={{ textAlign: 'center', color: T.slate }}>No tests attended.</td></tr>}</tbody></table></div></div>
       </div>
 
-      <div className="student-card"><StudentSectionHeader title="Fee Details" /><div className="student-stat-grid" style={{ padding: '20px 22px', marginBottom: 0, gridTemplateColumns: 'repeat(3, 1fr)' }}><div><div className="student-stat-label">Total Course Fee</div><div style={{ fontWeight: 700, fontSize: 20 }}>{fmtMoney(fees.total_course_fee)}</div></div><div><div className="student-stat-label">Amount Paid</div><div style={{ fontWeight: 700, fontSize: 20, color: T.sage }}>{fmtMoney(fees.amount_paid)}</div></div><div><div className="student-stat-label">Pending Balance</div><div style={{ fontWeight: 700, fontSize: 20, color: fees.pending_balance > 0 ? T.rose : T.sage }}>{fmtMoney(fees.pending_balance)}</div></div></div>{fees.payment_history?.length > 0 && <div style={{ overflowX: 'auto', borderTop: `1px solid ${T.border}` }}><table className="student-table"><thead><tr><th>Installment</th><th>Payment Date</th><th>Method</th><th>Amount Paid</th><th>Balance</th><th>Notes</th></tr></thead><tbody>{fees.payment_history.map((item, index) => <tr key={`${item.paid_at}-${index}`}><td>{item.installment_number || index + 1}</td><td>{item.paid_at}</td><td>{item.payment_mode}</td><td>{fmtMoney(item.amount)}</td><td style={{ fontWeight: 700, color: item.balance_after_payment > 0 ? T.rose : T.sage }}>{fmtMoney(item.balance_after_payment)}</td><td>{item.notes || '—'}</td></tr>)}</tbody></table></div>}</div>
+      <div className="student-card"><StudentSectionHeader title="Fee Details" /><CompletionFeeDetails fees={fees} formatMoney={fmtMoney} colors={T} /></div>
     </div>
   )
 }

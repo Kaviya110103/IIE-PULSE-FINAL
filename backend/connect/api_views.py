@@ -2595,6 +2595,8 @@ def _course_enrollment_fee_defaults(course, fee_overrides=None):
     plan = override.get('payment_plan')
     if plan not in ('full', 'installments'):
         raise ValueError('Choose full payment or installments.')
+    if plan == 'installments' and course_fee <= Decimal('18900'):
+        raise ValueError('Installments are available only when the course fee is above 18,900. Choose full payment.')
     registration = _decimal_amount(override.get('registration_amount'), '0')
     if registration < 0 or registration > actual_fee:
         raise ValueError('Registration amount must be between zero and actual course fee.')
@@ -2609,12 +2611,26 @@ def _course_enrollment_fee_defaults(course, fee_overrides=None):
     if plan == 'installments' and remaining > 0 and (not second_due or second_due < today or second_due < first_due):
         raise ValueError('Choose a current or future second installment due date after the first.')
     first = remaining if plan == 'full' else (remaining / 2).quantize(Decimal('0.01'), rounding=ROUND_DOWN)
+    third = None
+    third_due = None
+    second = remaining - first if plan == 'installments' else None
+    if plan == 'installments' and 'installment_3_amount' in override:
+        amounts = [_decimal_amount(override.get(f'installment_{n}_amount')) for n in (1, 2, 3)]
+        if any(not amount.is_finite() or amount < 0 for amount in amounts) or sum(amounts) != remaining:
+            raise ValueError('The three installment amounts must total the balance after registration.')
+        if any(amount != amount.to_integral_value() for amount in amounts):
+            raise ValueError('Installment amounts must be whole rupee amounts.')
+        first, second, third = amounts
+        third_due = parse_date(str(override.get('installment_3_due_date') or ''))
+        if remaining > 0 and (not third_due or third_due < second_due):
+            raise ValueError('Choose a third installment due date on or after the second.')
     if plan == 'full' and _decimal_amount(override.get('installment_1_amount'), '0') != remaining:
         raise ValueError('Full payment must equal the fee remaining after registration.')
     defaults.update({'registration_amount': registration, 'payment_plan': plan,
         'installment_1_amount': first, 'installment_1_due_date': first_due,
-        'installment_2_amount': remaining - first if plan == 'installments' else None,
-        'installment_2_due_date': second_due, 'installment_3_due_date': None})
+        'installment_2_amount': second,
+        'installment_2_due_date': second_due, 'installment_3_due_date': third_due,
+        'installment_3_amount': third, 'installment_4_due_date': None})
     return defaults
 
 
@@ -2924,12 +2940,27 @@ def _push_batch_students(batch, title, body, route):
 
 
 def _two_day_window(day, assigned_at=None):
+    if not day:
+        assigned = parse_datetime(assigned_at) if isinstance(assigned_at, str) else assigned_at
+        day = timezone.localtime(assigned).date() if timezone.is_aware(assigned) else assigned.date()
     start = timezone.make_aware(datetime.combine(day if hasattr(day, 'year') else parse_date(str(day)), datetime.min.time()))
     if assigned_at:
         assigned = parse_datetime(assigned_at) if isinstance(assigned_at, str) else assigned_at
         if timezone.is_naive(assigned):
             assigned = timezone.make_aware(assigned)
         start = max(start, assigned)
+    return start, start + timedelta(hours=48)
+
+
+def _test_availability_window(assignment):
+    return _two_day_window(assignment.test_date or assignment.test.test_date, assignment.assigned_date)
+
+
+def _quiz_availability_window(quiz, schedule=None):
+    if schedule:
+        return _two_day_window(schedule['test_date'], schedule.get('assigned_at'))
+    # Historical direct-batch quizzes have no per-batch assignment timestamp.
+    start = max(value for value in (quiz.start_date, quiz.publish_date, quiz.created_at) if value)
     return start, start + timedelta(hours=48)
 
 
@@ -2991,15 +3022,11 @@ def _student_quiz_window_status(quiz, student):
         windows = [value for key, value in quiz.batch_schedules.items() if key in ids]
         states = []
         for value in windows:
-            if value.get('duration_minutes'):
-                start, end = _two_day_window(value['test_date'], value.get('assigned_at'))
-                states.append('upcoming' if now < start else 'expired' if now >= end else 'available')
-                continue
-            start = timezone.make_aware(datetime.fromisoformat(f"{value['test_date']}T{value['start_time']}"))
-            end = timezone.make_aware(datetime.fromisoformat(f"{value['test_date']}T{value['end_time']}"))
+            start, end = _quiz_availability_window(quiz, value)
             states.append('upcoming' if now < start else 'expired' if now >= end else 'available')
         return 'available' if 'available' in states else 'upcoming' if 'upcoming' in states else 'expired'
-    return 'upcoming' if quiz.start_date and now < quiz.start_date else 'expired' if quiz.end_date and now >= quiz.end_date else 'available'
+    start, end = _quiz_availability_window(quiz)
+    return 'upcoming' if now < start else 'expired' if now >= end else 'available'
 
 
 def _student_can_access_material(student, material):
@@ -3927,6 +3954,9 @@ def assign_staff_to_student(request, student_id):
                             'installment_1_due_date': course_enrollment.installment_1_due_date,
                             'installment_2_amount': course_enrollment.installment_2_amount,
                             'installment_2_due_date': course_enrollment.installment_2_due_date,
+                            'installment_3_amount': course_enrollment.installment_3_amount,
+                            'installment_3_due_date': course_enrollment.installment_3_due_date,
+                            'installment_4_due_date': course_enrollment.installment_4_due_date,
                         }
                     )
                     if created and registration > 0:
@@ -7098,7 +7128,7 @@ def assign_quiz_to_batches(request, quiz_id):
             end = datetime.strptime(value['end_time'][:5], '%H:%M').time()
             if end <= start:
                 raise ValueError('End must follow start')
-            validated_schedules[str(batch_id)] = {'test_date': day.isoformat(), 'start_time': start.isoformat(), 'end_time': end.isoformat()}
+            validated_schedules[str(batch_id)] = {'test_date': day.isoformat(), 'start_time': start.isoformat(), 'end_time': end.isoformat(), 'assigned_at': timezone.now().isoformat()}
     except (KeyError, TypeError, ValueError, AttributeError):
         return Response({'error': 'Choose a valid date and duration for every selected batch.'}, status=400)
 
@@ -11314,7 +11344,7 @@ def _tracking_counselor_metrics(staff):
     assigned_students = assigned_students_for_branch(staff.branch)
     fee_payments = FeePayment.objects.filter(student__branch__in=branch_values)
     fee_transactions = FeeTransaction.objects.filter(
-        Q(collected_by=staff.user) | Q(fee_payment__student__branch__in=branch_values)
+        Q(collected_by=staff.user) | Q(fee_payment__student__branch__in=branch_values), voided_at__isnull=True,
     ).distinct()
     login_usage = _tracking_login_usage(staff)
 
@@ -11732,7 +11762,7 @@ def admin_employee_tracking(request):
             students = active_students_for_branch(staff.branch).select_related('assigned_batch', 'assigned_staff').order_by('first_name', 'last_name')
             last_month_students = students.filter(created_at__gte=month_since).order_by('-created_at')
             fee_transactions_qs = FeeTransaction.objects.filter(
-                Q(collected_by=staff.user) | Q(fee_payment__student__branch__in=branch_values)
+                Q(collected_by=staff.user) | Q(fee_payment__student__branch__in=branch_values), voided_at__isnull=True,
             ).select_related('fee_payment__student', 'fee_payment__batch').distinct().order_by('-paid_at')
             login_records = UserActivity.objects.filter(employee=staff, user_type='employee').order_by('-login_time')[:20]
             weekly_login_records = UserActivity.objects.filter(
@@ -13705,6 +13735,12 @@ def student_quizzes(request):
         for quiz in quizzes:
             timed_windows = [v for k,v in quiz.batch_schedules.items() if int(k) in student_batch_ids and v.get('duration_minutes')]
             active_window = next((v for v in timed_windows if _two_day_window(v['test_date'], v.get('assigned_at'))[0] <= timezone.now() < _two_day_window(v['test_date'], v.get('assigned_at'))[1]), None)
+            visible_schedules = {}
+            for key, value in quiz.batch_schedules.items():
+                if int(key) in student_batch_ids:
+                    available_from, expires_at = _quiz_availability_window(quiz, value)
+                    visible_schedules[key] = {**value, 'available_from': available_from, 'expires_at': expires_at}
+            quiz_window = _quiz_availability_window(quiz) if not quiz.batch_schedules else (None, None)
             attempts = QuizAttempt.objects.filter(student=student, quiz=quiz)
             completed_attempts = attempts.filter(is_completed=True)
             best_score = attempts.filter(is_completed=True).order_by('-percentage').first()
@@ -13736,13 +13772,16 @@ def student_quizzes(request):
                 'total_questions': questions.count(),
                 'total_marks': total_marks,  # Send calculated total_marks
                 'two_day_window': bool(active_window or timed_windows),
+                'availability_hours': 48,
+                'available_from': quiz_window[0],
+                'expires_at': quiz_window[1],
                 'duration_minutes': (active_window or next(iter(timed_windows), {})).get('duration_minutes', quiz.duration_minutes),
                 'passing_marks': quiz.passing_marks,
                 'max_attempts': quiz.max_attempts,
                 'user_attempts': attempts.count(),
                 'best_score': best_score.percentage if best_score else None,
                 'status': 'completed' if is_completed else _student_quiz_window_status(quiz, student),
-                'batch_schedules': {key: value for key, value in quiz.batch_schedules.items() if int(key) in student_batch_ids},
+                'batch_schedules': visible_schedules,
                 'start_date': quiz.start_date,
                 'end_date': quiz.end_date,
                 'last_attempt_id': best_score.id if best_score else None,
@@ -14051,25 +14090,9 @@ def student_assigned_tests(request):
         return start, end
 
     def test_status(assignment):
-        if assignment.duration_minutes:
-            start, end = _two_day_window(assignment.test_date, assignment.assigned_date)
-            return 'Upcoming' if timezone.now() < start else 'Expired' if timezone.now() >= end else 'Active'
-        test = assignment.test
-        scheduled_date = assignment.test_date or test.test_date
-        if not scheduled_date:
-            return 'Active'
-        today = timezone.localdate()
-        if scheduled_date > today:
-            return 'Upcoming'
-        if scheduled_date < today:
-            return 'Expired'
-        start_time, end_time = assignment_window(assignment)
-        now = timezone.localtime().time()
-        if start_time and now < start_time:
-            return 'Upcoming'
-        if end_time and now >= end_time:
-            return 'Expired'
-        return 'Active'
+        start, end = _test_availability_window(assignment)
+        now = timezone.now()
+        return 'Upcoming' if now < start else 'Expired' if now >= end else 'Active'
 
     data = []
     assigned_test_ids = set()
@@ -14090,6 +14113,9 @@ def student_assigned_tests(request):
             'start_time': assignment_window(a)[0],
             'end_time': assignment_window(a)[1],
             'two_day_window': bool(a.duration_minutes),
+            'availability_hours': 48,
+            'available_from': _test_availability_window(a)[0],
+            'expires_at': _test_availability_window(a)[1],
             'duration_minutes': a.duration_minutes or (
                 int((datetime.combine(timezone.localdate(), assignment_window(a)[1]) - datetime.combine(timezone.localdate(), assignment_window(a)[0])).total_seconds() / 60)
                 if assignment_window(a)[0] and assignment_window(a)[1] else test.duration_minutes
@@ -14168,31 +14194,9 @@ def student_take_test(request, test_id):
         if not assignments:
             return Response({'error': 'This test is not assigned to your batch'}, status=400)
 
-        today = timezone.localdate()
-        now = timezone.localtime().time()
-        scheduled_assignments = [
-            assignment for assignment in assignments
-            if assignment.test_date or test.test_date
-        ]
-        if scheduled_assignments and not any(a.duration_minutes for a in assignments) and not any((assignment.test_date or test.test_date) == today for assignment in scheduled_assignments):
-            return Response({'error': 'This test can be attended only on its scheduled date.'}, status=400)
-
         def assignment_is_open(assignment):
-            if assignment.duration_minutes:
-                start, end = _two_day_window(assignment.test_date, assignment.assigned_date)
-                return start <= timezone.now() < end
-            scheduled_date = assignment.test_date or test.test_date
-            if scheduled_date and scheduled_date != today:
-                return False
-            start = assignment.start_time or test.start_time
-            end = assignment.end_time
-            if start and not end and test.duration_minutes:
-                end = (datetime.combine(today, start) + timedelta(minutes=test.duration_minutes)).time()
-            if start and now < start:
-                return False
-            if end and now >= end:
-                return False
-            return True
+            start, end = _test_availability_window(assignment)
+            return start <= timezone.now() < end
 
         if not any(assignment_is_open(assignment) for assignment in assignments):
             return Response({'error': 'This test is available only during the assigned batch time window.'}, status=400)
@@ -14749,7 +14753,16 @@ def _completion_report_payload(completed_student=None, *, student=None, batch=No
     """Create one authoritative report for a completed or in-progress course."""
     is_graduate_report = bool(completed_student and completed_student.completion_type == 'full')
     if is_graduate_report and snapshot and completed_student.report_snapshot is not None:
-        return completed_student.report_snapshot
+        from copy import deepcopy
+        from .completion_fees import completion_fee_records
+        saved = deepcopy(completed_student.report_snapshot)
+        current_fee_records = completion_fee_records(_completed_report_student(completed_student), _completed_report_batch(completed_student), completed_student)
+        if 'records' not in saved.get('fees', {}):
+            saved.setdefault('fees', {})['records'] = current_fee_records
+        fee_ids = [record['fee_id'] for record in current_fee_records]
+        if FeeTransaction.objects.filter(fee_payment_id__in=fee_ids, voided_at__isnull=False).exists():
+            saved['fees'] = _completion_report_payload(completed_student, snapshot=False)['fees']
+        return saved
     if student is None and completed_student is not None:
         student = _completed_report_student(completed_student)
     if batch is None and completed_student is not None:
@@ -14886,6 +14899,8 @@ def _completion_report_payload(completed_student=None, *, student=None, batch=No
         fee_qs = FeePayment.objects.filter(student=student).prefetch_related('transactions').order_by('created_at')
         if batch:
             fee_qs = fee_qs.filter(batch=batch)
+        elif completed_student:
+            fee_qs = fee_qs.filter(batch__batch_number=completed_student.batch_number)
         for fee in fee_qs:
             fee_rows.append({
                 'total_fee': float(fee.total_fee or 0),
@@ -14893,7 +14908,7 @@ def _completion_report_payload(completed_student=None, *, student=None, batch=No
                 'balance': float(fee.balance or 0),
                 'is_fully_paid': fee.is_fully_paid,
             })
-            transactions = list(fee.transactions.all().order_by('paid_at', 'id'))
+            transactions = list(fee.transactions.filter(voided_at__isnull=True).order_by('paid_at', 'id'))
             recorded_amount = sum((tx.amount or Decimal('0')) for tx in transactions)
             legacy_amount = max(Decimal('0'), Decimal(str(fee.amount_paid or 0)) - recorded_amount)
             running_paid = Decimal('0')
@@ -14904,8 +14919,8 @@ def _completion_report_payload(completed_student=None, *, student=None, batch=No
                     'amount': float(legacy_amount),
                     'payment_mode': 'Recorded Payment',
                     'notes': 'Payment recorded before installment history was available.',
-                    'paid_at': _report_display_date(fee.created_at),
-                    'paid_at_sort': fee.created_at,
+                    'paid_at': '',
+                    'paid_at_sort': None,
                     'balance_after_payment': float(max(Decimal('0'), Decimal(str(fee.total_fee or 0)) - running_paid)),
                 })
             for tx in transactions:
@@ -14946,6 +14961,7 @@ def _completion_report_payload(completed_student=None, *, student=None, batch=No
         batch.batch_code or batch.batch_number
         if batch else completed_student.batch_number
     )
+    from .completion_fees import completion_fee_records
     payload = {
         'id': completed_student.id if completed_student else f'active-{batch.id}',
         'is_completed': is_completed,
@@ -14981,6 +14997,7 @@ def _completion_report_payload(completed_student=None, *, student=None, batch=No
             'amount_paid': amount_paid,
             'pending_balance': pending_balance,
             'payment_history': payment_history,
+            'records': completion_fee_records(student, batch, completed_student),
         },
     }
     if is_graduate_report and snapshot and completed_student.report_snapshot is None:
@@ -15319,15 +15336,28 @@ def _completion_report_pdf_response(s):
         row('Amount Paid', f"Rs. {fee['amount_paid']:,.2f}"),
         row('Pending Balance', f"Rs. {fee['pending_balance']:,.2f}"),
     ]))
+    for record in fee.get('records', []):
+        story.append(Spacer(1, 10))
+        story.append(Paragraph(escape(f"{record['course_name']} - {record['batch_code']}"), section_style))
+        money = lambda amount: 'Not recorded' if amount is None else f'Rs. {amount:,.2f}'
+        story.append(make_table([
+            row('Course Fee Before Discount', money(record['course_fee'])),
+            row('Discount Amount', money(record['discount_amount'])),
+            row('Fee After Discount', money(record['actual_fee'])),
+            row('Registration Fee', money(record['registration_amount'])),
+            row('Registration Date (Student Added)', record['registration_date'] or 'Not recorded'),
+            row('Fee After Registration', money(record['payable_fee'])),
+            row('Payment Plan', record['payment_plan_label']),
+        ]))
     if fee['payment_history']:
         story.append(Spacer(1, 8))
         story.append(report_table(
             ['#', 'Payment date', 'Method', 'Amount paid', 'Balance', 'Notes'],
             [[
-                item.get('installment_number', index + 1), item['paid_at'], item['payment_mode'],
+                index + 1, item['paid_at'] or 'Not recorded', item['payment_mode'],
                 f"Rs. {item['amount']:,.2f}", f"Rs. {item.get('balance_after_payment', 0):,.2f}", item['notes'] or '-'
             ] for index, item in enumerate(fee['payment_history'])],
-            [W * .06, W * .16, W * .16, W * .16, W * .16, W * .30],
+            [W * .06, W * .16, W * .15, W * .16, W * .16, W * .31],
         ))
     story.append(Spacer(1, 18))
 
@@ -15379,6 +15409,9 @@ def _completion_certificate_response(request, completed_student):
         from reportlab.graphics.shapes import Drawing
         from reportlab.pdfbase.pdfmetrics import stringWidth
         from reportlab.pdfgen import canvas
+        from reportlab.platypus import Paragraph
+        from reportlab.lib.styles import ParagraphStyle
+        from reportlab.lib.enums import TA_CENTER
     except Exception as exc:
         return Response({'error': str(exc)}, status=500)
 
@@ -15403,8 +15436,8 @@ def _completion_certificate_response(request, completed_student):
         return Response({'error': str(exc)}, status=409)
     hours_text = format(total_hours.normalize(), 'f')
     student_name = _name_with_initial(completed_student.first_name, completed_student.last_name)
-    from .certificate_duration import certificate_course_label
-    course_name = certificate_course_label(completed_student, batch)
+    from .certificate_duration import certificate_course_parts
+    course_title, course_name = certificate_course_parts(completed_student, batch)
     mentor_name = (completed_student.faculty_name or '').strip()
     if not mentor_name and batch and batch.faculty:
         mentor_name = f'{batch.faculty.first_name} {batch.faculty.last_name or ""}'.strip()
@@ -15483,11 +15516,30 @@ def _completion_certificate_response(request, completed_student):
         draw_centered_fit('In recognition of outstanding performance,', 200, 277, 425, size=13)
         draw_centered_fit('dedication, commitment and exceptional excellence in', 200, 263, 425, size=13)
 
-        # Replace the whole sample course banner, including its AI icon, with
-        # the selected course name only.
+        # Keep the title above the course, fitting both within the original banner.
         overlay.setFillColor(colors.HexColor('#1713a9'))
         overlay.roundRect(200, 204, 408, 48, 24, fill=1, stroke=0)
-        draw_centered_fit(course_name, 200, 222, 408, size=25, font='Helvetica-Bold', color=colors.white)
+        scale = 1.0
+        while True:
+            course_style = ParagraphStyle('CertificateCourse', fontName='Helvetica-Bold', fontSize=(12 if course_title else 25) * scale,
+                                          leading=(14 if course_title else 28) * scale, alignment=TA_CENTER, textColor=colors.white)
+            course_paragraph = Paragraph(escape(course_name), course_style)
+            _, course_height = course_paragraph.wrap(380, 40)
+            title_paragraph = None
+            title_height = 0
+            gap = 3 if course_title else 0
+            if course_title:
+                title_style = ParagraphStyle('CertificateTitle', fontName='Helvetica-Bold', fontSize=18 * scale,
+                                             leading=20 * scale, alignment=TA_CENTER, textColor=colors.white)
+                title_paragraph = Paragraph(escape(course_title), title_style)
+                _, title_height = title_paragraph.wrap(380, 40)
+            if title_height + gap + course_height <= 40:
+                break
+            scale *= .9
+        banner_bottom = 204 + (48 - title_height - gap - course_height) / 2
+        course_paragraph.drawOn(overlay, 214, banner_bottom)
+        if title_paragraph:
+            title_paragraph.drawOn(overlay, 214, banner_bottom + course_height + gap)
 
         # Move the three right-side facts together, including their icons.
         cover_template_text(650, 267, 170, 163)
@@ -16053,7 +16105,7 @@ def student_fee_details(request):
         fee = FeePayment.objects.filter(student=student).order_by('-created_at').first()
         if not fee:
             return Response({'fee': None})
-        transactions = FeeTransaction.objects.filter(fee_payment=fee).order_by('-paid_at')
+        transactions = FeeTransaction.objects.filter(fee_payment=fee, voided_at__isnull=True).order_by('-paid_at')
         trainer_names = []
         batch = fee.batch
         if getattr(batch, 'staff_assignments', None):
@@ -16138,7 +16190,7 @@ def create_fee_bill_link(request, fee_id):
                 student = Students.objects.get(user=user)
                 fee = FeePayment.objects.select_related('student', 'batch').get(id=fee_id, student=student)
 
-        if not FeeTransaction.objects.filter(fee_payment=fee).exists():
+        if not FeeTransaction.objects.filter(fee_payment=fee, voided_at__isnull=True).exists():
             return Response({'error': 'Bill is available only after payment approval.'}, status=403)
 
         return Response({'url': _create_fee_bill_url(request, fee, user), 'expires_in_seconds': 300})
@@ -16185,28 +16237,20 @@ def admin_fee_list(request):
         approved_requests = list(fee.requests.filter(status='approved', installment_number__isnull=False).order_by('reviewed_at', 'id'))
         approved = {row.installment_number: row.amount for row in approved_requests}
         pending_request = fee.requests.filter(status='pending').exists()
-        next_installment = None
-        installments = []
-        if fee.payment_plan == 'full':
-            next_installment = 1 if fee.balance > 0 and not approved and not pending_request else None
-            installments = [{'number': 1, 'amount': float(fee.balance), 'due_date': fee.installment_1_due_date, 'status': 'available' if next_installment else 'locked'}]
-        elif fee.payment_plan == 'installments':
-            next_installment = next((n for n in (1, 2, 3) if n not in approved), None)
-            if pending_request or fee.balance <= 0:
-                next_installment = None
-            first_amount = fee.installment_1_amount or Decimal('0')
-            second_amount = max((fee.installment_2_amount or Decimal('0')) + first_amount - approved[1], Decimal('0')) if 1 in approved else fee.installment_2_amount or Decimal('0')
-            amounts = (first_amount, second_amount, fee.balance if 2 in approved else Decimal('0'))
-            dates = (fee.installment_1_due_date, fee.installment_2_due_date, fee.installment_3_due_date)
-            installments = [{'number': n, 'amount': float(amounts[n - 1]), 'due_date': dates[n - 1], 'status': 'approved' if n in approved else 'pending' if pending_request and n == next((i for i in (1, 2, 3) if i not in approved), None) else 'available' if n == next_installment else 'locked'} for n in (1, 2, 3)]
+        from .fee_schedule import payment_schedule, minimum_installment_due_date
+        installments, next_installment, final_installment = payment_schedule(fee, approved, pending_request)
+        for installment in installments:
+            installment['min_due_date'] = minimum_installment_due_date(fee, installment['number'], approved_requests)
         data.append({
             'id': fee.id,
             'student_name': f"{fee.student.first_name} {fee.student.last_name or ''}",
             'student_id': fee.student.student_id,
             'branch': fee.student.branch,
             'batch_number': fee.batch.batch_number,
+            'batch_code': fee.batch.batch_code or '',
             'course_name': display_course.course_name if display_course else '—',
             'total_fee': float(fee.total_fee),
+            'payable_fee': float(max(fee.total_fee - fee.registration_amount, Decimal('0'))),
             'amount_paid': float(fee.amount_paid),
             'pending_amount': float(pending_amount),
             'balance': float(display_balance),
@@ -16216,6 +16260,7 @@ def admin_fee_list(request):
             'registration_amount': float(fee.registration_amount),
             'installments': installments,
             'next_installment': next_installment,
+            'final_installment': final_installment,
             'created_at': fee.created_at,
         })
     return Response({'results': data})
@@ -16348,7 +16393,7 @@ def generate_bill(request, fee_id):
                 except Students.DoesNotExist:
                     return Response({'error': 'Access denied'}, status=403)
 
-        transactions = FeeTransaction.objects.filter(fee_payment=fee).order_by('paid_at')
+        transactions = FeeTransaction.objects.filter(fee_payment=fee, voided_at__isnull=True).order_by('paid_at')
 
         # -- Colors ------------------------------------------------
         NAVY   = colors.HexColor('#1a237e')
@@ -16583,7 +16628,7 @@ def _fee_bill_pdf_attachment(fee):
     from reportlab.lib.units import mm
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
 
-    transactions = FeeTransaction.objects.filter(fee_payment=fee).order_by('paid_at')
+    transactions = FeeTransaction.objects.filter(fee_payment=fee, voided_at__isnull=True).order_by('paid_at')
     buffer = BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm, topMargin=12 * mm, bottomMargin=12 * mm)
     width = A4[0] - 30 * mm
@@ -16673,9 +16718,44 @@ def _fee_bill_pdf_attachment(fee):
     }
 
 
+@api_view(['PATCH'])
+@permission_classes([IsAuthenticated])
+@transaction.atomic
+def set_fee_installment_due_date(request, fee_id, installment_number):
+    employee = None
+    if not (request.user.is_superuser or request.user.is_staff):
+        employee = Employee.objects.filter(user=request.user, designation__iexact='counselor').first()
+        if not employee:
+            return Response({'error': 'Access denied.'}, status=403)
+    fees = FeePayment.objects.select_for_update()
+    if employee:
+        fees = fees.filter(student__branch=employee.branch)
+    try:
+        fee = fees.get(pk=fee_id)
+    except FeePayment.DoesNotExist:
+        return Response({'error': 'Fee record not found.'}, status=404)
+    from .fee_schedule import payment_schedule, minimum_installment_due_date, validated_installment_due_date
+    approved_requests = list(fee.requests.filter(status='approved', installment_number__isnull=False))
+    approved = {item.installment_number: item.amount for item in approved_requests}
+    pending = fee.requests.filter(status='pending').exists()
+    _, available, _ = payment_schedule(fee, approved, pending)
+    if installment_number != available:
+        return Response({'error': 'Only the available installment due date can be edited. Wait for admin approval.'}, status=409)
+    minimum = minimum_installment_due_date(fee, installment_number, approved_requests)
+    try:
+        due = validated_installment_due_date(request.data.get('due_date'), minimum)
+    except ValueError as exc:
+        return Response({'error': str(exc)}, status=400)
+    field = f'installment_{installment_number}_due_date'
+    setattr(fee, field, due)
+    fee.save(update_fields=[field, 'updated_at'])
+    return Response({'fee_id': fee.id, 'installment_number': installment_number, 'due_date': due.isoformat()})
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 @parser_classes([MultiPartParser, FormParser, JSONParser])
+@transaction.atomic
 def create_fee_payment_request(request, fee_id):
     """Counselor submits payment request to admin for approval"""
     try:
@@ -16687,7 +16767,7 @@ def create_fee_payment_request(request, fee_id):
         except Employee.DoesNotExist:
             return Response({'error': 'Access denied'}, status=403)
 
-        fee = FeePayment.objects.get(id=fee_id, student__branch=emp.branch)
+        fee = FeePayment.objects.select_for_update().get(id=fee_id, student__branch=emp.branch)
 
         try:
             amount = _payment_amount_from_request(request.data.get('amount'))
@@ -16709,25 +16789,30 @@ def create_fee_payment_request(request, fee_id):
 
         installment_number = None
         if fee.payment_plan != 'legacy':
-            approved = {row.installment_number: row.amount for row in fee.requests.filter(status='approved', installment_number__isnull=False)}
-            installment_number = next((n for n in (1, 2, 3) if n not in approved), None)
+            approved_requests = list(fee.requests.filter(status='approved', installment_number__isnull=False))
+            approved = {row.installment_number: row.amount for row in approved_requests}
+            from .fee_schedule import payment_schedule, minimum_installment_due_date, validated_installment_due_date
+            _, installment_number, final_installment = payment_schedule(fee, approved)
             try:
                 requested_number = int(request.data.get('installment_number'))
             except (TypeError, ValueError):
                 return Response({'error': 'Select an installment.'}, status=400)
             if requested_number != installment_number:
                 return Response({'error': 'Wait for admin approval before the next installment.'}, status=400)
-            if fee.payment_plan == 'full' or requested_number == 3:
+            if requested_number == final_installment:
                 if amount != fee.balance:
                     return Response({'error': 'Final payment must settle the full remaining balance.'}, status=400)
             # Earlier installments may pay ahead up to the outstanding balance.
             # The balance limit above still prevents overpayment.
-            if requested_number == 3:
-                third_due = parse_date(str(request.data.get('installment_3_due_date') or ''))
-                if not third_due or third_due < timezone.localdate():
-                    return Response({'error': 'Choose a current or future installment 3 due date.'}, status=400)
-                fee.installment_3_due_date = third_due
-                fee.save(update_fields=['installment_3_due_date', 'updated_at'])
+            due_field = f'installment_{requested_number}_due_date'
+            min_due = minimum_installment_due_date(fee, requested_number, approved_requests)
+            try:
+                due_date = validated_installment_due_date(request.data.get(due_field, getattr(fee, due_field)), min_due)
+            except ValueError as exc:
+                return Response({'error': str(exc)}, status=400)
+            if due_field in request.data:
+                setattr(fee, due_field, due_date)
+                fee.save(update_fields=[due_field, 'updated_at'])
 
         with transaction.atomic():
             req = FeePaymentRequest.objects.create(
@@ -16807,6 +16892,8 @@ IIE Pulse System
 @permission_classes([IsAuthenticated])
 def admin_fee_payment_requests(request):
     """Admin views all payment requests from students"""
+    if not is_admin_user(request.user):
+        return Response({'error': 'Admin access required.'}, status=403)
     requests_qs = FeePaymentRequest.objects.select_related(
         'student', 'fee_payment', 'fee_payment__batch', 'fee_payment__batch__course_name'
     ).order_by('-requested_at')
@@ -16877,22 +16964,37 @@ def admin_fee_payment_requests(request):
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
+@transaction.atomic
 def process_fee_payment_request(request, request_id):
     """Admin approves or rejects a student payment request"""
     if not is_admin_user(request.user):
         return Response({'error': 'Admin access required.'}, status=403)
     try:
-        pay_req = FeePaymentRequest.objects.get(id=request_id)
+        pay_req = FeePaymentRequest.objects.select_for_update().get(id=request_id)
         action = request.data.get('action')  # 'approve' or 'reject'
         if pay_req.status != 'pending':
             return Response({'error': 'Payment request was already reviewed.'}, status=400)
 
         if action == 'approve':
-            fee = pay_req.fee_payment
+            fee = FeePayment.objects.select_for_update().get(pk=pay_req.fee_payment_id)
+            if pay_req.amount > fee.balance:
+                return Response({'error': 'Payment exceeds the remaining balance. Reject and resubmit the request.'}, status=400)
+            if fee.payment_plan != 'legacy':
+                from .fee_schedule import payment_schedule, minimum_installment_due_date, validated_installment_due_date
+                approved_requests = list(fee.requests.filter(status='approved', installment_number__isnull=False))
+                approved = {item.installment_number: item.amount for item in approved_requests}
+                _, available, _ = payment_schedule(fee, approved)
+                if pay_req.installment_number != available:
+                    return Response({'error': 'Earlier installments must be approved before this payment.'}, status=400)
+                try:
+                    validated_installment_due_date(getattr(fee, f'installment_{available}_due_date'), minimum_installment_due_date(fee, available, approved_requests))
+                except ValueError as exc:
+                    return Response({'error': str(exc)}, status=400)
             from decimal import Decimal
 
-            FeeTransaction.objects.create(
+            recorded_transaction = FeeTransaction.objects.create(
                 fee_payment=fee,
+                payment_request=pay_req,
                 amount=pay_req.amount,
                 payment_mode=pay_req.payment_mode,
                 notes=pay_req.notes or 'Student payment request approved',
@@ -16913,6 +17015,8 @@ def process_fee_payment_request(request, request_id):
             pay_req.reviewed_at = timezone.now()
             pay_req.reviewed_by = request.user
             pay_req.save()
+            from .models import FeePaymentReviewEvent
+            FeePaymentReviewEvent.objects.create(payment_request=pay_req, actor=request.user, action='approve', from_status='pending', to_status='approved', amount=pay_req.amount, transaction=recorded_transaction)
             # -----------------------------------------------------
 
             if pay_req.student.user_id:
@@ -17009,6 +17113,8 @@ IIE Pulse Team
             pay_req.reviewed_at = timezone.now()
             pay_req.reviewed_by = request.user
             pay_req.save()
+            from .models import FeePaymentReviewEvent
+            FeePaymentReviewEvent.objects.create(payment_request=pay_req, actor=request.user, action='reject', from_status='pending', to_status='rejected', amount=pay_req.amount)
             return Response({'success': True, 'message': 'Payment request rejected.'})
 
         return Response({'error': 'Invalid action'}, status=400)
@@ -17016,6 +17122,7 @@ IIE Pulse Team
     except FeePaymentRequest.DoesNotExist:
         return Response({'error': 'Request not found'}, status=404)
     except Exception as e:
+        transaction.set_rollback(True)
         import traceback; traceback.print_exc()
         return Response({'error': str(e)}, status=500)
 
