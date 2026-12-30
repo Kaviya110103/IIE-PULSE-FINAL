@@ -2490,7 +2490,7 @@ export function CoursesList() {
   useEffect(() => { load() }, [])
   const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean)
   const filteredCourses = data.filter(course => {
-    const text = [course.title, course.course_name, course.course_type, course.duration].filter(Boolean).join(' ').toLowerCase()
+    const text = [course.title, course.course_name, course.course_type, course.duration, course.total_hours].filter(Boolean).join(' ').toLowerCase()
     return terms.every(term => text.includes(term))
   })
 
@@ -2517,6 +2517,7 @@ export function CoursesList() {
                   <th>Course</th>
                   <th>Type</th>
                   <th>Duration</th>
+                  <th>Total Hours</th>
                   <th>Fee</th>
                   <th>Logsheet</th>
                   <th>Created</th>
@@ -2533,6 +2534,7 @@ export function CoursesList() {
                     </td>
                     <td><Badge text={c.course_type} variant={typeVar[c.course_type] || 'default'} /></td>
                     <td style={{ fontSize: 13, color: T.slate }}>{c.duration || 'Duration missing'}</td>
+                    <td style={{ fontSize: 13, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{c.total_hours != null ? `${c.total_hours} Hours` : <span title="Not set" style={{ color: T.slateLight }}>—</span>}</td>
                     <td style={{ fontSize: 13, fontWeight: 600, color: T.sage }}>
                       {c.fee ? `₹${Number(c.fee).toLocaleString('en-IN')}` : '—'}
                     </td>
@@ -2573,6 +2575,7 @@ function CourseForm({ item, onClose, onSaved }) {
     course_name: item?.course_name || '',
     course_type: item?.course_type || '',
     duration: item?.duration || '',
+    total_hours: item?.total_hours ?? '',
     fee: item?.fee || ''
   })
   const [file, setFile] = useState(null)
@@ -2605,6 +2608,7 @@ function CourseForm({ item, onClose, onSaved }) {
       fd.append('title', form.title.trim())
       if (form.course_type) fd.append('course_type', form.course_type)
       fd.append('duration', form.duration)
+      fd.append('total_hours', form.total_hours)
       if (form.fee) fd.append('fee', form.fee)
       if (file) fd.append('course_logsheet', file)
       if (item) { await api.patch(`/courses/${item.id}/`, fd); toast.success('Course updated!') }
@@ -2612,7 +2616,7 @@ function CourseForm({ item, onClose, onSaved }) {
       onSaved()
     } catch (err) {
       const d = err.response?.data || {}
-      toast.error(d.title?.[0] || d.duration?.[0] || d.course_name?.[0] || d.detail || 'Save failed')
+      toast.error(d.title?.[0] || d.total_hours?.[0] || d.duration?.[0] || d.course_name?.[0] || d.detail || 'Save failed')
     } finally { setSaving(false) }
   }
 
@@ -2675,6 +2679,11 @@ function CourseForm({ item, onClose, onSaved }) {
             placeholder="e.g. 2 months"
             required
           />
+        </FG>
+
+        <FG label="Total Hours">
+          <Inp type="number" aria-label="Total Hours" min="1" max="99999999" step="1" value={form.total_hours}
+            onChange={e => setForm(p => ({ ...p, total_hours: e.target.value }))} placeholder="e.g. 120" />
         </FG>
 
         <FG label={`Logsheet PDF${!item ? ' *' : ''}`} hint="Only PDF, max 10MB">
