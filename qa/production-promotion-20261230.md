@@ -26,3 +26,12 @@ This promotion updates source control only. It does not deploy the live server, 
 5. Deploy only after the database-copy checks pass; compare data integrity and fee totals again after deployment.
 
 See `qa/fee-hold-assessment-review.md` for feature behavior, Undo safeguards and local QA coverage.
+
+## Course Total Hours Follow-Up
+
+- PR #34 was merged into `qa` as `4397676`; the tested source commit is `cb164f9`.
+- Successful QA run: https://github.com/Kaviya110103/IIE-PULSE-FINAL/actions/runs/52736546068
+- The Total Hours update is promoted on top of the existing production baseline, with the production domain and mobile configuration unchanged.
+- Migration 0097 adds the nullable course Total Hours field. Review all pending migrations and take a verified full database backup before any live migration.
+- Configured course hours apply to new and existing certificate views; empty hours use the weekly fallback without rewriting historical certificate records.
+- This follow-up is a source-control promotion only; no live deployment, production migration or production data update was performed.
