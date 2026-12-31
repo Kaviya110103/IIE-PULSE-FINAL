@@ -27,6 +27,12 @@ def completed_students_queryset():
     return CompletedStudent.objects.filter(completion_type='full')
 
 
+def counselor_ready_completed_students(qs=None):
+    if qs is None:
+        qs = completed_students_queryset()
+    return qs.filter(Q(counselor_handoff_required=False) | Q(counselor_handoff_at__isnull=False) | Q(certificate_generated_at__isnull=False))
+
+
 def _completed_original_ids():
     student_ids = []
     student_pks = []
@@ -130,7 +136,7 @@ def completed_students_for_branch(branch):
     values = branch_values(branch)
     if not values:
         return completed_students_queryset().none()
-    return completed_students_queryset().filter(branch__in=values).distinct()
+    return counselor_ready_completed_students().filter(branch__in=values).distinct()
 
 
 def completed_students_for_staff(staff):

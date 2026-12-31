@@ -9,6 +9,7 @@ from connect import daily_activity
 from connect import incompletion_views
 from connect import student_pauses
 from connect import fee_review
+from connect import graduate_handoff
 from connect.api_views import add_fee_payment, admin_fee_payment_requests, create_fee_bill_link, create_fee_payment_request, forgot_password, generate_bill, process_fee_payment_request, reset_password, student_fee_details,admin_fee_list
 
 from connect.api_views import (
@@ -286,6 +287,7 @@ urlpatterns = [
     path('api/completed-students/<int:student_id>/report/', v.download_completion_report, name='download-completion-report'),
     path('api/completed-students/<int:student_id>/certificate/', v.generate_completion_certificate, name='generate-completion-certificate'),
     path('api/completed-students/<int:student_id>/certificate/request/', v.request_completion_certificate, name='request-completion-certificate'),
+    path('api/completed-students/<int:student_id>/complete/', graduate_handoff.complete_graduate_handoff),
     path('api/completed-students/<int:student_id>/certificate/publish/', v.publish_completion_certificate, name='publish-completion-certificate'),
     path('api/public/certificates/<str:student_id>/', v.public_certificate_lookup, name='public-certificate-lookup'),
     path('api/student/certificates/', v.student_certificates, name='student-certificates'),

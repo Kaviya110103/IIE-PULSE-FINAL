@@ -38,6 +38,7 @@ from connect.student_counts import (
     completed_students_for_branch,
     completed_students_for_staff,
     completed_students_queryset,
+    counselor_ready_completed_students,
 )
 from connect.push import EXPO_TOKEN_RE, queue_all_public_push, queue_public_push, queue_student_push
 # Add this import at the top with your other imports
@@ -1292,7 +1293,7 @@ class AdminDashboardView(APIView):
                 return ['kuniyamuthur', 'Kuniyamuthur', 'KUNIYAMUTHUR', 'kunniyamuthur', 'Kunniyamuthur', 'KUNNIYAMUTHUR']
             return [branch]
 
-        completed_students_qs = completed_students_queryset()
+        completed_students_qs = counselor_ready_completed_students()
         completed_branch_counts = canonical_branch_count_rows(completed_students_qs)
 
         def clamp_percentage(value):
@@ -8981,12 +8982,12 @@ class CompletedStudentListView(generics.ListAPIView):
             )
 
         if user.is_superuser or user.is_staff:
-            return qs
+            return counselor_ready_completed_students(qs)
 
         emp = Employee.objects.filter(user=user).first()
         if emp and emp.designation.lower() == 'counselor':
             if emp.branch:
-                return qs.annotate(_counselor_branch_norm=Lower(Trim('branch'))).filter(
+                return counselor_ready_completed_students(qs).annotate(_counselor_branch_norm=Lower(Trim('branch'))).filter(
                     _counselor_branch_norm=normalize_param(emp.branch)
                 )
             return qs.none()
@@ -9320,6 +9321,13 @@ def mark_student_completed_by_admin_or_counselor(request, student_id):
 
     already_completed = _completed_student_lookup(student, batch)
     if already_completed:
+        with transaction.atomic():
+            already_completed = CompletedStudent.objects.select_for_update().get(pk=already_completed.pk)
+            if already_completed.counselor_handoff_required and not already_completed.counselor_handoff_at:
+                already_completed.counselor_handoff_at = timezone.now()
+                already_completed.counselor_handoff_by = request.user
+                already_completed.save(update_fields=['counselor_handoff_at', 'counselor_handoff_by'])
+            _close_completed_course_enrollments(student, batch)
         return Response({
             'success': True,
             'message': 'Student is already completed.',
@@ -9406,6 +9414,7 @@ def complete_student_by_trainer(request, student_id):
                 completed_student = CompletedStudent.objects.create(
                     original_student_id=str(student.id),
                     graduated_from_trainer=trainer,
+                    counselor_handoff_required=True,
                     **defaults,
                 )
         except DatabaseError:
@@ -9420,6 +9429,7 @@ def complete_student_by_trainer(request, student_id):
                     graduated_from_trainer=trainer,
                     completion_type='full',
                     completion_percentage=100,
+                    counselor_handoff_required=True,
                     **defaults,
                 )
 
@@ -9443,7 +9453,7 @@ def complete_student_by_trainer(request, student_id):
 
     return Response({
         'success': True,
-        'message': f"{student.first_name} moved to completed students.",
+        'message': f"{student.first_name} moved to My Graduates.",
         'completed_student_id': completed_student.id,
         'previous_batch': old_batch.batch_number if old_batch else None,
     })
@@ -15704,6 +15714,8 @@ def request_completion_certificate(request, student_id):
         return Response({'error': 'Only the assigned branch counsellor can request this certificate.'}, status=403)
     if str(counselor.branch or '').strip().lower() != str(completed_student.branch or '').strip().lower():
         return Response({'error': 'This student is outside your branch.'}, status=403)
+    if completed_student.counselor_handoff_required and not completed_student.counselor_handoff_at and not completed_student.certificate_generated_at:
+        return Response({'error': 'The trainer must complete this student from My Graduates before a certificate can be requested.'}, status=409)
     required_checks = ('payments_completed', 'sessions_completed', 'assessments_completed')
     if any(request.data.get(key) is not True for key in required_checks):
         return Response({'error': 'Confirm all payment, session, and assessment checks before sending the request.'}, status=400)
@@ -15778,6 +15790,8 @@ def publish_completion_certificate(request, student_id):
         return Response({'error': 'The assigned counselor must reply to all open incompletion reports before issuing the certificate.'}, status=400)
 
     newly_generated = not completed_student.certificate_generated_at
+    if completed_student.counselor_handoff_required and not completed_student.counselor_handoff_at and newly_generated:
+        return Response({'error': 'The trainer must complete the graduate handoff before certificate generation.'}, status=409)
     from .certificate_duration import certificate_duration
     try:
         duration, total_hours = certificate_duration(completed_student, _completed_report_batch(completed_student))
