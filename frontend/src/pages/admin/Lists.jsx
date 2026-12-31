@@ -5,6 +5,7 @@ import { ConfirmModal } from '../../components/common/index.jsx'
 import { useAuth } from '../../context/AuthContext'
 import toast from 'react-hot-toast'
 import SearchableSelect from '../../components/common/SearchableSelect'
+import { CheckCircle2 } from 'lucide-react'
 import { savedInstallments, editInstallment } from '../../feeInstallments'
 
 // ── Design tokens (match AdminPages) ─────────────────────────────────────────
@@ -606,6 +607,8 @@ export function StudentsList({ adminView = true }) {
   const [deleteId, setDeleteId] = useState(null)
   const [assignModal, setAssignModal] = useState(null)
   const [completingId, setCompletingId] = useState(null)
+  const [completeTarget, setCompleteTarget] = useState(null)
+  const [completionBatchId, setCompletionBatchId] = useState('')
 
   // Determine user role
   const isAdmin = user?.user_type === 'admin'
@@ -690,16 +693,28 @@ export function StudentsList({ adminView = true }) {
     setSearchParams(next, { replace: true })
   }
 
-  const handleCompleteStudent = async (student, courseEnrollment = null) => {
-    const name = `${student.first_name || ''} ${student.last_name || ''}`.trim() || student.student_id
-    const courseName = courseEnrollment?.course_name || student.course
-    if (!window.confirm(`Mark ${name}'s ${courseName} course as completed?`)) return
+  const completionOptions = (student) => {
+    const options = new Map()
+    ;(student?.enrolled_courses || []).forEach(course => {
+      if (course.is_active === false) return
+      ;(course.batches || []).forEach(batch => options.set(String(batch.id), {
+        id: String(batch.id), label: `${course.course_name} - ${batch.batch_code || batch.batch_number || batch.id}`,
+      }))
+    })
+    if (!options.size && student?.assigned_batch) {
+      options.set(String(student.assigned_batch), { id: String(student.assigned_batch), label: student.course })
+    }
+    return [...options.values()]
+  }
 
+  const handleCompleteStudent = async () => {
+    if (!completeTarget || completingId || !completionBatchId) return
+    const student = completeTarget
     setCompletingId(student.id)
     try {
-      const batchId = courseEnrollment?.batches?.[0]?.id
-      await api.post(`/students/${student.id}/mark-completed/`, batchId ? { batch_id: batchId } : {})
-      toast.success(`${courseName} moved to completed students`)
+      await api.post(`/students/${student.id}/mark-completed/`, { batch_id: completionBatchId })
+      toast.success('Course moved to completed students')
+      setCompleteTarget(null)
       load()
     } catch (err) {
       toast.error(err.response?.data?.error || 'Failed to complete student')
@@ -878,19 +893,20 @@ export function StudentsList({ adminView = true }) {
                     {canEdit && (
                       <>
                         <td data-label="Assign to Staff">
-                          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', gap: 5, flexDirection: 'column', alignItems: 'flex-start' }}>
                             {canAssign && (
                               <button className="ls-btn ls-btn-teal ls-btn-sm" onClick={() => setAssignModal(s)}>
                                 <i className="fas fa-user-plus" /> Assign
                               </button>
                             )}
 
-                            {s.assigned_staff && canAssign && (
-                              <button className="ls-btn ls-btn-ghost ls-btn-sm" onClick={async () => {
-                                if (!window.confirm('Remove assignment?')) return
-                                await api.delete(`/students/${s.student_id}/remove-staff/`)
-                                toast.success('Assignment removed'); load()
-                              }}><i className="fas fa-user-times" /></button>
+                            {canComplete && (
+                              <button className="ls-btn ls-btn-teal ls-btn-sm" disabled={Boolean(completingId)} onClick={() => {
+                                setCompleteTarget(s)
+                                setCompletionBatchId(completionOptions(s)[0]?.id || '')
+                              }}>
+                                <CheckCircle2 size={14} /> Complete
+                              </button>
                             )}
                           </div>
                         </td>
@@ -915,6 +931,22 @@ export function StudentsList({ adminView = true }) {
         )}
       </div>
 
+      {completeTarget && <Modal open title="Complete Student" onClose={() => { if (!completingId) setCompleteTarget(null) }}>
+        <p>Complete {completeTarget.first_name} {completeTarget.last_name || ''} for the selected course?</p>
+        <FG label="Course / Batch" required>
+          <Sel aria-label="Completion course and batch" value={completionBatchId} onChange={event => setCompletionBatchId(event.target.value)} disabled={Boolean(completingId)}>
+            <option value="">Select course / batch</option>
+            {completionOptions(completeTarget).map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+          </Sel>
+        </FG>
+        {!completionOptions(completeTarget).length && <p>Assign a course batch before completing this student.</p>}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+          <button className="ls-btn ls-btn-ghost" disabled={Boolean(completingId)} onClick={() => setCompleteTarget(null)}>Cancel</button>
+          <button className="ls-btn ls-btn-teal" disabled={!completionBatchId || Boolean(completingId)} onClick={handleCompleteStudent}>
+            <CheckCircle2 size={16} /> {completingId ? 'Completing...' : 'Complete'}
+          </button>
+        </div>
+      </Modal>}
       {/* Forms - only show for counselor */}
       {canAdd && showForm && <StudentForm item={editItem} publicUser={publicUserPrefill} courses={courses} counselorBranch={isCounselor ? user?.branch : null} onClose={() => { setShowForm(false); setPublicUserPrefill(null); clearPublicUserIntent() }} onSaved={() => { setShowForm(false); setPublicUserPrefill(null); clearPublicUserIntent(); load() }} />}
       {canAssign && assignModal && (<AssignModalV2
