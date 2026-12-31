@@ -2,6 +2,7 @@
 import { Fragment, useState, useEffect, useCallback } from 'react'
 import api from '../../api/client'
 import StudentPauseActions from '../../components/StudentPauseActions'
+import { CheckCircle2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useNavigate, useLocation, useParams, Link } from 'react-router-dom' // ← ADD THIS
 
@@ -1948,7 +1949,7 @@ function BatchSessionsContent({ batch }) {
       if (finalAction === 'complete') {
         await Promise.all(finalStudentIds.map(studentId => api.post(`/students/${studentId}/complete/`, { batch_id: batch.id })))
         setCompletedFinalStudentIds(previous => new Set([...previous, ...finalStudentIds]))
-        toast.success(`${finalStudentIds.length} student${finalStudentIds.length === 1 ? '' : 's'} moved to completed list`)
+        toast.success(`${finalStudentIds.length} student${finalStudentIds.length === 1 ? '' : 's'} moved to My Graduates`)
       } else {
         await Promise.all(finalStudentIds.map(studentId => api.post(`/students/${studentId}/request-completion/`, {
           batch_id: batch.id,
@@ -3546,6 +3547,8 @@ export function StaffCompletedStudents() {
   const [loading, setLoading] = useState(true)
   const [currentPage, setCurrentPage] = useState(1)
   const [downloadingPdf, setDownloadingPdf] = useState(false)
+  const [completionTarget, setCompletionTarget] = useState(null)
+  const [completing, setCompleting] = useState(null)
   const itemsPerPage = 10
 
   // Filter states
@@ -3658,6 +3661,24 @@ export function StaffCompletedStudents() {
     } finally {
       setDownloadingPdf(false)
     }
+  }
+
+  const completeGraduate = async () => {
+    if (!completionTarget || completing) return
+    const id = completionTarget.id
+    setCompleting(id)
+    try {
+      const { data } = await api.post(`/completed-students/${id}/complete/`)
+      const update = rows => rows.map(row => row.id === id ? {
+        ...row, counselor_handoff_at: data.counselor_handoff_at, counselor_handoff_complete: true,
+      } : row)
+      setStudents(update)
+      setFilteredStudents(update)
+      setCompletionTarget(null)
+      toast.success(data.message || 'Student sent to counsellor Completed Students')
+    } catch (error) {
+      toast.error(error.response?.data?.error || 'Could not complete this student. Please try again.')
+    } finally { setCompleting(null) }
   }
 
   const downloadReport = async (studentId, studentName) => {
@@ -3827,7 +3848,7 @@ export function StaffCompletedStudents() {
                     <th style={{ padding: '10px 8px', color: 'black', fontSize: '11px', fontWeight: 600, textAlign: 'center', width: '60px' }}>Duration</th>
                     <th style={{ padding: '10px 8px', color: 'black', fontSize: '11px', fontWeight: 600, textAlign: 'center', width: '80px' }}>Completed</th>
                     <th style={{ padding: '10px 8px', color: 'black', fontSize: '11px', fontWeight: 600, textAlign: 'center', width: '100px' }}>Attendance</th>
-                    <th style={{ padding: '10px 8px', color: 'black', fontSize: '11px', fontWeight: 600, textAlign: 'center', width: '70px' }}>Report</th>
+                    <th style={{ padding: '10px 8px', color: 'black', fontSize: '11px', fontWeight: 600, textAlign: 'center', width: '175px' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -3837,6 +3858,7 @@ export function StaffCompletedStudents() {
                     const completedSessions = x.completed_sessions_count || x.sessions_completed || 0
                     const totalSessions = x.total_sessions_count || x.total_sessions || 0
                     const sessionPercentage = getSessionPercentage(completedSessions, totalSessions)
+                    const handedOff = !x.counselor_handoff_required || Boolean(x.counselor_handoff_at || x.counselor_handoff_complete || x.certificate_generated_at)
 
                     // Get color based on attendance percentage
                     const getAttendanceColor = () => {
@@ -3914,6 +3936,7 @@ export function StaffCompletedStudents() {
 
                         {/* Report Download Button */}
                         <td style={{ padding: '10px 8px', textAlign: 'center' }}>
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center', justifyContent: 'center', whiteSpace: 'nowrap' }}>
                           <button
                             className="employee-btn employee-btn-success employee-btn-sm"
                             onClick={() => downloadReport(x.id, `${x.first_name} ${x.last_name || ''}`)}
@@ -3922,6 +3945,14 @@ export function StaffCompletedStudents() {
                           >
                             <i className="fas fa-download" /> Report
                           </button>
+                          <button type="button" className="employee-btn employee-btn-primary employee-btn-sm"
+                            aria-label={`${handedOff ? 'Completed' : 'Complete'} ${x.first_name} ${x.last_name || ''}`.trim()}
+                            title={handedOff ? 'Available in counsellor Completed Students' : 'Complete graduate handoff'}
+                            disabled={handedOff || Boolean(completing)} onClick={() => setCompletionTarget(x)}
+                            style={{ padding: '4px 8px', fontSize: 10, minWidth: 88, justifyContent: 'center', opacity: handedOff ? 0.45 : 1, filter: handedOff ? 'grayscale(1)' : 'none', cursor: handedOff ? 'not-allowed' : 'pointer' }}>
+                            <CheckCircle2 size={13} />{handedOff ? 'Completed' : 'Complete'}
+                          </button>
+                          </div>
                         </td>
                       </tr>
                     )
@@ -3978,6 +4009,17 @@ export function StaffCompletedStudents() {
           </>
         )}
       </div>
+      {completionTarget && <Modal open size="sm" title="Complete Graduate" onClose={() => { if (!completing) setCompletionTarget(null) }}>
+        <div role="dialog" aria-modal="true" aria-label="Complete graduate">
+          <p style={{ fontSize: 14, lineHeight: 1.6 }}>Complete {completionTarget.first_name} {completionTarget.last_name || ''} for counsellor review?</p>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
+            <button type="button" className="employee-btn employee-btn-ghost" disabled={Boolean(completing)} onClick={() => setCompletionTarget(null)}>Cancel</button>
+            <button type="button" className="employee-btn employee-btn-primary" disabled={Boolean(completing)} onClick={completeGraduate}>
+              <CheckCircle2 size={16} />{completing ? 'Completing...' : 'Complete'}
+            </button>
+          </div>
+        </div>
+      </Modal>}
     </div>
   )
 }

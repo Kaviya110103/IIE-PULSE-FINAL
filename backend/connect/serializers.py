@@ -1092,6 +1092,7 @@ class CompletedStudentSerializer(serializers.ModelSerializer):
     class Meta:
         model = CompletedStudent
         fields = '__all__'
+        read_only_fields = ['counselor_handoff_required', 'counselor_handoff_at', 'counselor_handoff_by']
 
     def get_original_student_db_id(self, obj):
         if hasattr(obj, '_original_student_db_id'):
