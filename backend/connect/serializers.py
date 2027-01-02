@@ -1,4 +1,6 @@
 from django.contrib.auth.models import User
+from django.db import transaction
+from django.db.models import Q
 from rest_framework import serializers
 import re
 from .models import (
@@ -49,6 +51,24 @@ class CourseSerializer(serializers.ModelSerializer):
         if not re.fullmatch(r'[1-9]\d*\s*(day|days|month|months)', value):
             raise serializers.ValidationError('Enter a valid duration like 2 months or 20 days.')
         return value
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        from .certificate_courses import resolve_certificate_course
+        instance = Courses.objects.select_for_update().get(pk=instance.pk)
+        if validated_data.get('course_name', instance.course_name) != instance.course_name:
+            # Freeze unambiguous legacy links before the old lookup name disappears.
+            rows = CompletedStudent.objects.select_for_update().filter(
+                certificate_course__isnull=True,
+            ).filter(
+                Q(course_name__iexact=instance.course_name) |
+                Q(course_name='', course__iexact=instance.course_name)
+            )
+            for completed in rows:
+                course, _ = resolve_certificate_course(completed)
+                if course and course.pk == instance.pk:
+                    CompletedStudent.objects.filter(pk=completed.pk, certificate_course__isnull=True).update(certificate_course=instance)
+        return super().update(instance, validated_data)
 
 
 class GalleryItemSerializer(serializers.ModelSerializer):
@@ -1092,7 +1112,7 @@ class CompletedStudentSerializer(serializers.ModelSerializer):
     class Meta:
         model = CompletedStudent
         fields = '__all__'
-        read_only_fields = ['counselor_handoff_required', 'counselor_handoff_at', 'counselor_handoff_by']
+        read_only_fields = ['counselor_handoff_required', 'counselor_handoff_at', 'counselor_handoff_by', 'certificate_course']
 
     def get_original_student_db_id(self, obj):
         if hasattr(obj, '_original_student_db_id'):

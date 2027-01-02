@@ -9206,6 +9206,7 @@ def _completed_student_defaults(student, trainer, completed_sessions, total_sess
         'batch_end_date': batch.end_date if batch else timezone.now().date(),
         'faculty_name': trainer_name,
         'course_name': batch.course_name.course_name if batch and batch.course_name else student.course,
+        'certificate_course': batch.course_name if batch and batch.course_name_id else None,
         'completed_sessions_count': completed_sessions,
         'total_sessions_count': total_sessions,
         'attendance_percentage': att_pct,
@@ -9223,7 +9224,8 @@ def _completed_student_lookup(student, batch):
         # second trainer/batch cannot create a duplicate certificate.
         course_name = batch.course_name.course_name
         return qs.filter(
-            Q(course_name__iexact=course_name) | Q(course__iexact=course_name)
+            Q(certificate_course_id=batch.course_name_id) |
+            (Q(certificate_course__isnull=True) & (Q(course_name__iexact=course_name) | Q(course__iexact=course_name)))
         ).first()
     if batch:
         return qs.filter(Q(batch_id=str(batch.id)) | Q(batch_number=batch.batch_number)).first()
