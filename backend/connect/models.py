@@ -1804,6 +1804,7 @@ class CompletedStudent(models.Model):
     certificate_course_duration = models.CharField(max_length=100, blank=True, default='')
     certificate_total_hours = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     certificate_course_label = models.CharField(max_length=500, null=True, blank=True)
+    certificate_course = models.ForeignKey('Courses', on_delete=models.SET_NULL, null=True, blank=True, related_name='completed_certificates')
     counselor_handoff_required = models.BooleanField(default=False)
     counselor_handoff_at = models.DateTimeField(null=True, blank=True)
     counselor_handoff_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='graduate_handoffs')
