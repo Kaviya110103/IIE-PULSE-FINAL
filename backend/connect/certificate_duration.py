@@ -1,15 +1,11 @@
 import re
 from decimal import Decimal, ROUND_HALF_UP
 
-from .models import Courses
+from .certificate_courses import resolve_certificate_course
 
 
 def _certificate_course(completed, batch=None):
-    if batch and batch.course_name_id:
-        return batch.course_name
-    name = str(getattr(completed, 'course_name', '') or getattr(completed, 'course', '') or '').strip()
-    matches = list(Courses.objects.filter(course_name__iexact=name)[:2]) if name else []
-    return matches[0] if len(matches) == 1 else None
+    return resolve_certificate_course(completed, batch)[0]
 
 
 def certificate_course_parts(completed, batch=None):
@@ -65,4 +61,6 @@ def certificate_duration(completed, batch=None):
     saved = getattr(completed, 'certificate_total_hours', None)
     if saved is not None and Decimal('0') < saved <= Decimal('99999999.99'):
         return '', saved
-    raise ValueError('The original course duration is unavailable. Set Total Hours on the course before viewing this certificate.')
+    if course is None:
+        raise ValueError('This historical certificate is not linked to a unique course. Ask an administrator to verify its course mapping; setting hours on a different course will not resolve it.')
+    raise ValueError('The original course duration is unavailable. Set Total Hours on the linked course before viewing this certificate.')

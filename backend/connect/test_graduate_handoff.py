@@ -66,6 +66,7 @@ class GraduateHandoffTests(TestCase):
         return self.client.post(self.url, {}, format='json')
 
     def test_pending_graduate_stays_staff_only_until_complete(self):
+        self.assertEqual(self.graduate.certificate_course_id, self.course.pk)
         self.assertTrue(self.graduate.counselor_handoff_required)
         self.assertIsNone(self.graduate.counselor_handoff_at)
         self.assertIn(self.graduate.pk, self.listed(self.trainer.user))
@@ -121,6 +122,16 @@ class GraduateHandoffTests(TestCase):
         self.assertEqual(self.complete_handoff(self.other).status_code, 200)
         self.graduate.refresh_from_db()
         self.assertEqual(self.graduate.counselor_handoff_by, self.other.user)
+
+    def test_renamed_course_does_not_create_duplicate_graduation(self):
+        self.course.course_name = 'Renamed Handoff Course'
+        self.course.save(update_fields=['course_name'])
+        self.restore_active_assignment()
+        self.client.force_authenticate(self.trainer.user)
+        response = self.client.post(f'/api/students/{self.student.pk}/complete/', {'batch_id': self.batch.pk}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['completed_student_id'], self.graduate.pk)
+        self.assertEqual(CompletedStudent.objects.count(), 1)
 
     def restore_active_assignment(self):
         self.student.assigned_batch = self.batch

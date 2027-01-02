@@ -61,6 +61,26 @@ jobs:
           VITE_ALLOWED_HOSTS=localhost,127.0.0.1
           EOF
 
+      - name: Run completion and certificate regression tests
+        working-directory: backend
+        env:
+          DJANGO_SECRET_KEY: github-actions-test-secret
+          DJANGO_DEBUG: "True"
+          DJANGO_SECURE_SSL_REDIRECT: "False"
+          DATABASE_URL: ""
+          RAILWAY_DATABASE_URL: ""
+          DB_NAME: ""
+          ALLOW_SQLITE_DEV: "1"
+        run: >-
+          python manage.py test
+          connect.test_certificate_course_links
+          connect.test_certificate_duration
+          connect.test_course_hours
+          connect.test_course_titles
+          connect.test_graduate_handoff
+          connect.tests.MultiCourseCompletionTests
+          --noinput
+
       - name: Run QA
         env:
           DJANGO_SECRET_KEY: github-actions-test-secret
